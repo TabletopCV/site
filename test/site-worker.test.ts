@@ -1269,6 +1269,23 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
       /escapes --media directory/,
     );
 
+    const badExtPosterDir = join(work, "media-bad-ext-poster");
+    mkdirSync(join(badExtPosterDir, "games", "riftbound"), { recursive: true });
+    writeFileSync(join(badExtPosterDir, "games", "riftbound", "still.webp"), Buffer.from("ok"));
+    writeFileSync(join(badExtPosterDir, "ext.mp4"), Buffer.from("mp4"));
+    writeFileSync(
+      join(badExtPosterDir, "manifest.json"),
+      JSON.stringify({
+        defaultGame: "riftbound",
+        extensionWalkthrough: "ext.mp4",
+        extensionWalkthroughPoster: "../../escape.mp4",
+        games: [{ id: "riftbound", label: "Riftbound", still: "games/riftbound/still.webp", cards: [] }],
+      }),
+    );
+    expect(() => bundleDeployMedia(badExtPosterDir, join(work, "dist-bad-ext-poster"))).toThrow(
+      /escapes --media directory/,
+    );
+
     // Verify bundleDeployMedia copies safe sample-replay thumbs and rejects thumb traversal.
     const thumbMediaDir = join(work, "media-replay-thumbs");
     const thumbOut = join(work, "dist-replay-thumbs");

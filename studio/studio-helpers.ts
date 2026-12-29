@@ -694,50 +694,97 @@ export type BuildHostedPackZipResult =
   | { readonly ok: true; readonly manifestUrl: string; readonly zipBytes: Uint8Array }
   | { readonly ok: false; readonly error: string };
 
+function rawBaseUrlHasTraversal(rawUrl: string): boolean {
+  const afterScheme = rawUrl.slice(8); // after "https://"
+  const slash = afterScheme.indexOf("/");
+  if (slash < 0) return false;
+  const rawPath = afterScheme.slice(slash);
+  if (rawPath.includes("\\") || rawPath.toLowerCase().includes("%5c")) return true;
+  for (const seg of rawPath.split("/")) {
+    if (!seg) continue;
+    const decodedDots = seg.replace(/%2e/gi, ".");
+    if (decodedDots === "." || decodedDots === ".." || seg.toLowerCase().includes("%2f")) return true;
+  }
+  return false;
+}
+
 /**
  * Rewrite an in-memory local Pack v1 manifest for static HTTPS hosting, validate the remote
  * manifest with `@tabletopcv/core` (`universal-v0.24`), and re-zip the 3 pack files with zero
  * re-embedding.
  */
 export function buildHostedPackZipFromLocal(input: BuildHostedPackZipInput): BuildHostedPackZipResult {
-  let normalized = input.baseUrl.trim();
-  if (!normalized) {
+  const raw = input.baseUrl.trim();
+  if (!raw) {
     return {
       ok: false,
       error: "Enter the public HTTPS folder URL where you will upload the 3 files (for example, https://you.github.io/my-game-pack/).",
     };
   }
-  if (normalized.includes("?") || normalized.includes("#")) {
+  if (/[\s\x00-\x1f\x7f<>\\]/.test(raw)) {
+    return {
+      ok: false,
+      error: "Hosting URL cannot contain spaces, backslashes, or control characters.",
+    };
+  }
+  if (raw.includes("?") || raw.includes("#")) {
     return {
       ok: false,
       error: "Use a folder URL without query parameters or hash fragments.",
     };
   }
-  while (normalized.endsWith("/")) {
-    normalized = normalized.slice(0, -1);
-  }
-  if (normalized.endsWith("/tabletopcv-pack.json")) {
-    normalized = normalized.slice(0, -"/tabletopcv-pack.json".length);
-  }
-  while (normalized.endsWith("/")) {
-    normalized = normalized.slice(0, -1);
-  }
-  if (!normalized) {
+  if (!/^https:\/\/[^/]/i.test(raw)) {
     return {
       ok: false,
-      error: "Enter the public HTTPS folder URL where you will upload the 3 files (for example, https://you.github.io/my-game-pack/).",
+      error: "Enter a full public https:// folder URL (for example, https://you.github.io/my-game-pack/).",
     };
   }
-  normalized = `${normalized}/`;
+  if (rawBaseUrlHasTraversal(raw)) {
+    return {
+      ok: false,
+      error: "Hosting URL path cannot contain relative or encoded traversal segments.",
+    };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return {
+      ok: false,
+      error: "Enter a valid public https:// folder URL (for example, https://you.github.io/my-game-pack/).",
+    };
+  }
+  if (parsed.protocol !== "https:" || parsed.username !== "" || parsed.password !== "") {
+    return {
+      ok: false,
+      error: "Hosting URL must use https:// without embedded credentials.",
+    };
+  }
+  const rawAuthority = raw.slice(8).split(/[/?#]/, 1)[0] ?? "";
+  if (rawAuthority.includes("@")) {
+    return {
+      ok: false,
+      error: "Hosting URL must not embed credentials.",
+    };
+  }
+
+  // Strip an accidentally pasted `/tabletopcv-pack.json` from the path ONLY (never touching origin).
+  const collapsedPath = parsed.pathname.replace(/\/{2,}/g, "/");
+  const trimmedPath = collapsedPath.replace(/\/+$/, "");
+  const withoutManifest = trimmedPath.toLowerCase().endsWith("/tabletopcv-pack.json")
+    ? trimmedPath.slice(0, -"/tabletopcv-pack.json".length).replace(/\/+$/, "")
+    : trimmedPath;
+  const normalizedBase = `${parsed.origin}${withoutManifest}/`;
 
   const bank = input.manifest.banks[0];
   if (!bank) {
     return { ok: false, error: "The built pack is missing its embedding bank entry." };
   }
 
-  const catalogUrl = `${normalized}catalog.json`;
-  const bankUrl = `${normalized}bank.bin`;
-  const manifestUrl = `${normalized}tabletopcv-pack.json`;
+  const catalogUrl = `${normalizedBase}catalog.json`;
+  const bankUrl = `${normalizedBase}bank.bin`;
+  const manifestUrl = `${normalizedBase}tabletopcv-pack.json`;
 
   const hostedManifest = {
     schemaVersion: input.manifest.schemaVersion,

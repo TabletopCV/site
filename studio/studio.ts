@@ -3509,7 +3509,7 @@ function addImageFiles(files: readonly File[]): void {
     }
   }
   buildReceipt.hidden = true;
-  resetHostedPackUi(true);
+  resetHostedPackUi(true, true);
   renderQueuedCards();
 }
 
@@ -3769,7 +3769,7 @@ btnBuildPack.addEventListener("click", () => {
 
   showError(buildError, null);
   buildReceipt.hidden = true;
-  resetHostedPackUi(true);
+  resetHostedPackUi(true, Boolean(lastBuiltPackId && packId !== lastBuiltPackId));
   buildProgressWrap.hidden = false;
   buildProgressFill.style.width = "0%";
   buildProgressBar.setAttribute("aria-valuenow", "0");
@@ -3842,8 +3842,12 @@ function setHostUrlError(message: string | null): void {
   }
 }
 
-function resetHostedPackUi(closeDisclosure: boolean): void {
+let hostedExportToken = 0;
+
+function resetHostedPackUi(closeDisclosure: boolean, clearUrl = false): void {
+  hostedExportToken += 1;
   setHostUrlError(null);
+  if (clearUrl) packHostUrl.value = "";
   packHostResult.hidden = true;
   packHostManifestUrl.textContent = "";
   delete btnCopyHostedUrl.dataset.copied;
@@ -3884,6 +3888,7 @@ btnDownloadHostedZip.addEventListener("click", () => {
       setHostUrlError("Build a pack first before exporting a hosted zip.");
       return;
     }
+    const token = ++hostedExportToken;
     const requestId = nextRequestId++;
     btnDownloadHostedZip.disabled = true;
     try {
@@ -3899,7 +3904,7 @@ btnDownloadHostedZip.addEventListener("click", () => {
           baseUrl: packHostUrl.value,
         });
       });
-      if (reply.type !== "hostedZipDone") return;
+      if (token !== hostedExportToken || reply.type !== "hostedZipDone") return;
       setHostUrlError(null);
       const copy = new Uint8Array(reply.zipBytes);
       downloadBlob(
@@ -3910,6 +3915,7 @@ btnDownloadHostedZip.addEventListener("click", () => {
       packHostResult.hidden = false;
       announce("Hosted pack downloaded. Upload the 3 files, then share the pack URL.");
     } catch (err) {
+      if (token !== hostedExportToken) return;
       packHostResult.hidden = true;
       packHostManifestUrl.textContent = "";
       const msg = err instanceof Error ? err.message : String(err);
@@ -3917,7 +3923,7 @@ btnDownloadHostedZip.addEventListener("click", () => {
       announce(msg);
       packHostUrl.focus();
     } finally {
-      btnDownloadHostedZip.disabled = false;
+      if (token === hostedExportToken) btnDownloadHostedZip.disabled = false;
     }
   })();
 });

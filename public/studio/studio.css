@@ -1660,8 +1660,8 @@
   font-size: 0.78125rem;
 }
 
-.studio-input:user-invalid,
-.studio-input[aria-invalid="true"] {
+.studio-host-input:user-invalid,
+.studio-host-input[aria-invalid="true"] {
   border-color: var(--hold);
 }
 

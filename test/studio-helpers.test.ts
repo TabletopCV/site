@@ -478,9 +478,10 @@ describe("studio-helpers", () => {
       expect(check.manifest?.homepage).toBe(localManifest.homepage);
       expect(check.manifest?.license).toBe(localManifest.license);
       expect("path" in (remoteRaw.catalog as Record<string, unknown>)).toBe(false);
+      expect("path" in ((remoteRaw.banks as Array<Record<string, unknown>>)[0]!)).toBe(false);
     });
 
-    it("accepts Hugging Face Datasets URLs and strips accidentally pasted tabletopcv-pack.json", () => {
+    it("accepts Hugging Face Datasets URLs, normalizes paths, and strips tabletopcv-pack.json case-insensitively", () => {
       const hfRes = buildHostedPackZipFromLocal({
         manifest: localManifest,
         catalogBytes,
@@ -512,6 +513,17 @@ describe("studio-helpers", () => {
         expect(remote.banks[0]!.url).toBe("https://you.github.io/my-game-pack/bank.bin");
       }
 
+      const upperManifestRes = buildHostedPackZipFromLocal({
+        manifest: localManifest,
+        catalogBytes,
+        bankBytes,
+        baseUrl: "https://YOU.GITHUB.IO:443//my-game-pack/TABLETOPCV-PACK.JSON",
+      });
+      expect(upperManifestRes.ok).toBe(true);
+      if (upperManifestRes.ok) {
+        expect(upperManifestRes.manifestUrl).toBe("https://you.github.io/my-game-pack/tabletopcv-pack.json");
+      }
+
       const trailingSlashAfterManifest = buildHostedPackZipFromLocal({
         manifest: localManifest,
         catalogBytes,
@@ -524,9 +536,20 @@ describe("studio-helpers", () => {
           "https://huggingface.co/datasets/you/my-game/resolve/main/tabletopcv-pack.json",
         );
       }
+
+      // Hostname matching tabletopcv-pack.json stays intact on origin root (never mangled into https:/catalog.json).
+      const hostNamedManifest = buildHostedPackZipFromLocal({
+        manifest: localManifest,
+        catalogBytes,
+        bankBytes,
+        baseUrl: "https://tabletopcv-pack.json",
+      });
+      if (hostNamedManifest.ok) {
+        expect(hostNamedManifest.manifestUrl).toBe("https://tabletopcv-pack.json/tabletopcv-pack.json");
+      }
     });
 
-    it("rejects empty, HTTP, localhost, raw IP, credentialed, traversal, query, and malformed URLs", () => {
+    it("rejects empty, HTTP, malformed scheme, localhost, raw IP, credentialed, traversal, query, and unsafe URLs", () => {
       const credsUrl = new URL("https://you.github.io/my-game-pack/");
       credsUrl.username = "alice";
       credsUrl.password = "secret";
@@ -536,13 +559,22 @@ describe("studio-helpers", () => {
         "/",
         "tabletopcv-pack.json",
         "http://you.github.io/my-game-pack/",
+        "https:/you.github.io/my-game-pack/",
+        "https:you.github.io/my-game-pack/",
+        "https:///you.github.io/my-game-pack/",
         "https://localhost/my-game-pack/",
+        "https://box.local/my-game-pack/",
         "https://127.0.0.1/my-game-pack/",
+        "https://0x7f000001/my-game-pack/",
         "https://[::1]/my-game-pack/",
         credsUrl.href,
         "https://you.github.io/a/../b/",
+        "https://you.github.io/a/%2e%2e/b/",
+        "https://you.github.io/a/%2f/b/",
+        "https://you.github.io/a/%5c/b/",
         "https://you.github.io/my-game-pack/?dl=1",
         "https://you.github.io/my-game-pack/#top",
+        "https://you.github.io/my game pack/",
         "not-a-url",
       ];
       for (const bad of badUrls) {

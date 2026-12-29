@@ -289,10 +289,12 @@ export function bundleDeployMedia(mediaDir, out) {
     ...(raw.walkthrough ? { walkthrough: copySafeMediaFile(mediaDir, raw.walkthrough, outMediaDir) } : {}),
     ...(raw.walkthroughPoster ? { walkthroughPoster: copySafeMediaFile(mediaDir, raw.walkthroughPoster, outMediaDir) } : {}),
     ...(raw.extensionWalkthrough
-      ? { extensionWalkthrough: copySafeMediaFile(mediaDir, raw.extensionWalkthrough, outMediaDir) }
-      : {}),
-    ...(raw.extensionWalkthroughPoster
-      ? { extensionWalkthroughPoster: copySafeMediaFile(mediaDir, raw.extensionWalkthroughPoster, outMediaDir) }
+      ? {
+          extensionWalkthrough: copySafeMediaFile(mediaDir, raw.extensionWalkthrough, outMediaDir),
+          ...(raw.extensionWalkthroughPoster
+            ? { extensionWalkthroughPoster: copySafeMediaFile(mediaDir, raw.extensionWalkthroughPoster, outMediaDir) }
+            : {}),
+        }
       : {}),
     defaultGame: typeof raw.defaultGame === "string" ? raw.defaultGame : raw.games[0].id,
     games: raw.games.map((game) => {
