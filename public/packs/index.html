@@ -69,8 +69,8 @@
         </p>
         <div class="actions">
           <a class="btn primary" href="/studio/#build">Build a pack</a>
+          <a class="btn" href="#extension">Chrome extension</a>
           <a class="btn" href="#community-packs">Community packs</a>
-          <a class="btn" href="#build">CLI workflow</a>
         </div>
       </div>
     </section>
@@ -248,6 +248,54 @@
       </div>
     </section>
 
+    <section class="start packs-extension" id="extension" aria-labelledby="extension-title">
+      <div class="wrap">
+        <h2 id="extension-title">Watch on YouTube &amp; Twitch.</h2>
+        <p class="packs-intro">
+          Run any game pack as a local card-name hover overlay with the TabletopCV Chrome
+          extension. Build your game once, host 3 static files, and share one URL with your
+          community.
+        </p>
+
+        <div class="path-card">
+          <div class="path-create-split">
+            <div class="path-prose">
+              <ol class="create-steps">
+                <li>
+                  <b>1</b>
+                  <span><strong>Build your pack in Studio.</strong> Drop your card images (plus optional CSV or JSON names) in <a href="/studio/#build">Studio</a>, test on a match clip, then expand <strong>Share online</strong> to download your <strong>Hosted Pack (.zip)</strong>.</span>
+                </li>
+                <li>
+                  <b>2</b>
+                  <span><strong>Host 3 files on free CORS HTTPS.</strong> Upload <code>tabletopcv-pack.json</code>, <code>catalog.json</code>, and <code>bank.bin</code> to <strong>GitHub Pages</strong> (packs under 100 MB) or a <strong>Hugging Face Dataset</strong> repo (larger games). Both serve open CORS over HTTPS with zero server cost.</span>
+                </li>
+                <li>
+                  <b>3</b>
+                  <span><strong>Share one pack URL with your community.</strong> Viewers load the <a href="https://github.com/ryangswe/tabletopcv/tree/main/extension" target="_blank" rel="noopener noreferrer">TabletopCV Chrome extension</a> (names-only, local ONNX, zero tracking), open <strong>Pack Manager</strong>, paste your <code>tabletopcv-pack.json</code> URL, approve the Consent Card, and hover cards on YouTube or Twitch.</span>
+                </li>
+              </ol>
+            </div>
+            <!-- TABLETOPCV_EXTENSION_WALKTHROUGH_MEDIA -->
+          </div>
+
+          <div class="packs-ext-verify">
+            <p class="packs-ext-note">
+              <strong>Verify before sharing:</strong> <code>tabletopcv pack verify &lt;your-pack-url&gt;</code>
+              (optional CLI check for CORS and SHA-256)
+            </p>
+          </div>
+
+          <div class="starter-links">
+            <span class="starter-label">Links:</span>
+            <a href="/studio/#build">Build a pack in Studio</a>
+            <a href="https://github.com/ryangswe/tabletopcv/tree/main/extension" target="_blank" rel="noopener noreferrer">Extension source &amp; setup</a>
+            <a href="/docs/extension/">Extension docs</a>
+            <a href="/docs/pack-spec/">Pack v1 spec</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section class="proof packs-workflow" id="build" aria-labelledby="build-title">
       <div class="wrap">
         <h2 id="build-title">Build and verify in one command.</h2>
@@ -278,7 +326,7 @@
             </div>
 
             <div class="code-group">
-              <p class="code-label">2. Build a hosted HTTPS pack (Hugging Face, GitHub Releases, or object storage)</p>
+              <p class="code-label">2. Build a hosted HTTPS pack (Hugging Face Datasets, GitHub Pages, or object storage)</p>
               <div class="code-block copyable">
                 <span class="copy">
                   <button type="button" class="copy-button" command="--copy" commandfor="pack-cmd-hosted" aria-label="Copy hosted HTTPS pack build command">

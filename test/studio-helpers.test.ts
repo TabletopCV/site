@@ -2,10 +2,13 @@
 // Unit tests for pure Studio helpers (`studio/studio-helpers.ts`): native video controls
 // guard, adaptive loop floor, rotated quad hit-testing, cursor states, decklist boost parsing,
 // URL validation, CSV neutralization, and pack/card slugification.
+import { createHash } from "node:crypto";
+import { UNIVERSAL_MODEL_PROFILE, validatePackManifest, type PackManifestV1 } from "@tabletopcv/core";
 import { describe, expect, it } from "vitest";
 
 import {
   adaptiveLoopDelayMs,
+  buildHostedPackZipFromLocal,
   csvCell,
   cursorForStageHit,
   deriveCardFromFilename,
@@ -368,6 +371,200 @@ describe("studio-helpers", () => {
       expect(hardened?.thumbs.get("VEN-068")).toBe("/media/games/riftbound/thumbs/VEN-068.webp");
       expect(hardened?.thumbs.has("BAD-URL")).toBe(false);
       expect(hardened?.thumbs.has("TRAV")).toBe(false);
+    });
+  });
+
+  describe("buildHostedPackZipFromLocal", () => {
+    const readStoreZipEntries = (zipBytes: Uint8Array): Map<string, Uint8Array> => {
+      const view = new DataView(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
+      const dec = new TextDecoder("utf-8");
+      const entries = new Map<string, Uint8Array>();
+      let offset = 0;
+      while (offset + 30 <= zipBytes.byteLength) {
+        const sig = view.getUint32(offset, true);
+        if (sig !== 0x04034b50) break;
+        const nameLen = view.getUint16(offset + 26, true);
+        const extraLen = view.getUint16(offset + 28, true);
+        const compSize = view.getUint32(offset + 18, true);
+        const nameStart = offset + 30;
+        const dataStart = nameStart + nameLen + extraLen;
+        const name = dec.decode(zipBytes.subarray(nameStart, nameStart + nameLen));
+        entries.set(name, zipBytes.subarray(dataStart, dataStart + compSize));
+        offset = dataStart + compSize;
+      }
+      return entries;
+    };
+
+    const sha256 = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
+
+    const catalogBytes = new TextEncoder().encode(
+      JSON.stringify({ game: "my-tcg", locale: "en", cards: [{ id: "C1", name: "Card One", art: null }] }),
+    );
+    const bankBytes = new Uint8Array([0x43, 0x56, 0x42, 0x41, 0x4e, 0x4b, 0x00, 0x01, 0x02, 0x00, 0x00, 0x00]);
+    const localManifest: PackManifestV1 = {
+      schemaVersion: 1,
+      packId: "my-tcg",
+      displayName: "My TCG",
+      shortName: "My TCG",
+      version: "1.0.0+deadbeef",
+      cardFormat: "standard",
+      languages: ["en"],
+      catalog: {
+        path: "catalog.json",
+        sha256: sha256(catalogBytes),
+        bytes: catalogBytes.byteLength,
+        cardCount: 1,
+      },
+      banks: [
+        {
+          modelProfile: UNIVERSAL_MODEL_PROFILE,
+          recognizerId: "univ-occ-v4b-soup50-dinov2-s",
+          dim: 256,
+          path: "bank.bin",
+          sha256: sha256(bankBytes),
+          bytes: bankBytes.byteLength,
+          acceptTau: 0.56,
+          acceptDelta: 0.05,
+          rotationRetry: true,
+        },
+      ],
+      art: { mode: "namesOnly" },
+      streamMatchers: { twitchCategories: ["My TCG"], youtubeTitlePatterns: [] },
+      homepage: "https://example.org/my-tcg",
+      license: "Apache-2.0",
+    };
+
+    it("rewrites a local pack for GitHub Pages and emits a verified 3-file ZIP", () => {
+      const res = buildHostedPackZipFromLocal({
+        manifest: localManifest,
+        catalogBytes,
+        bankBytes,
+        baseUrl: "  https://you.github.io/my-game-pack  ",
+      });
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      expect(res.manifestUrl).toBe("https://you.github.io/my-game-pack/tabletopcv-pack.json");
+
+      const entries = readStoreZipEntries(res.zipBytes);
+      expect([...entries.keys()].sort()).toEqual(["bank.bin", "catalog.json", "tabletopcv-pack.json"]);
+      expect(entries.get("catalog.json")).toEqual(catalogBytes);
+      expect(entries.get("bank.bin")).toEqual(bankBytes);
+
+      const remoteRaw = JSON.parse(new TextDecoder().decode(entries.get("tabletopcv-pack.json")!)) as Record<string, unknown>;
+      const check = validatePackManifest(remoteRaw, {
+        expectedMode: "remote",
+        modelProfile: UNIVERSAL_MODEL_PROFILE,
+      });
+      expect(check.ok).toBe(true);
+      expect(check.manifest?.catalog).toEqual({
+        url: "https://you.github.io/my-game-pack/catalog.json",
+        sha256: localManifest.catalog.sha256,
+        bytes: localManifest.catalog.bytes,
+        cardCount: 1,
+      });
+      expect(check.manifest?.banks[0]).toEqual({
+        modelProfile: UNIVERSAL_MODEL_PROFILE,
+        recognizerId: "univ-occ-v4b-soup50-dinov2-s",
+        dim: 256,
+        url: "https://you.github.io/my-game-pack/bank.bin",
+        sha256: localManifest.banks[0]!.sha256,
+        bytes: localManifest.banks[0]!.bytes,
+        acceptTau: 0.56,
+        acceptDelta: 0.05,
+        rotationRetry: true,
+      });
+      expect(check.manifest?.art).toEqual({ mode: "namesOnly" });
+      expect(check.manifest?.streamMatchers).toEqual(localManifest.streamMatchers);
+      expect(check.manifest?.homepage).toBe(localManifest.homepage);
+      expect(check.manifest?.license).toBe(localManifest.license);
+      expect("path" in (remoteRaw.catalog as Record<string, unknown>)).toBe(false);
+    });
+
+    it("accepts Hugging Face Datasets URLs and strips accidentally pasted tabletopcv-pack.json", () => {
+      const hfRes = buildHostedPackZipFromLocal({
+        manifest: localManifest,
+        catalogBytes,
+        bankBytes,
+        baseUrl: "https://huggingface.co/datasets/you/my-game/resolve/main/",
+      });
+      expect(hfRes.ok).toBe(true);
+      if (hfRes.ok) {
+        expect(hfRes.manifestUrl).toBe(
+          "https://huggingface.co/datasets/you/my-game/resolve/main/tabletopcv-pack.json",
+        );
+      }
+
+      const pastedRes = buildHostedPackZipFromLocal({
+        manifest: localManifest,
+        catalogBytes,
+        bankBytes,
+        baseUrl: "https://you.github.io/my-game-pack/tabletopcv-pack.json",
+      });
+      expect(pastedRes.ok).toBe(true);
+      if (pastedRes.ok) {
+        expect(pastedRes.manifestUrl).toBe("https://you.github.io/my-game-pack/tabletopcv-pack.json");
+        const entries = readStoreZipEntries(pastedRes.zipBytes);
+        const remote = JSON.parse(new TextDecoder().decode(entries.get("tabletopcv-pack.json")!)) as {
+          catalog: { url: string };
+          banks: Array<{ url: string }>;
+        };
+        expect(remote.catalog.url).toBe("https://you.github.io/my-game-pack/catalog.json");
+        expect(remote.banks[0]!.url).toBe("https://you.github.io/my-game-pack/bank.bin");
+      }
+
+      const trailingSlashAfterManifest = buildHostedPackZipFromLocal({
+        manifest: localManifest,
+        catalogBytes,
+        bankBytes,
+        baseUrl: "https://huggingface.co/datasets/you/my-game/resolve/main/tabletopcv-pack.json/",
+      });
+      expect(trailingSlashAfterManifest.ok).toBe(true);
+      if (trailingSlashAfterManifest.ok) {
+        expect(trailingSlashAfterManifest.manifestUrl).toBe(
+          "https://huggingface.co/datasets/you/my-game/resolve/main/tabletopcv-pack.json",
+        );
+      }
+    });
+
+    it("rejects empty, HTTP, localhost, raw IP, credentialed, traversal, query, and malformed URLs", () => {
+      const credsUrl = new URL("https://you.github.io/my-game-pack/");
+      credsUrl.username = "alice";
+      credsUrl.password = "secret";
+      const badUrls = [
+        "",
+        "   ",
+        "/",
+        "tabletopcv-pack.json",
+        "http://you.github.io/my-game-pack/",
+        "https://localhost/my-game-pack/",
+        "https://127.0.0.1/my-game-pack/",
+        "https://[::1]/my-game-pack/",
+        credsUrl.href,
+        "https://you.github.io/a/../b/",
+        "https://you.github.io/my-game-pack/?dl=1",
+        "https://you.github.io/my-game-pack/#top",
+        "not-a-url",
+      ];
+      for (const bad of badUrls) {
+        const res = buildHostedPackZipFromLocal({
+          manifest: localManifest,
+          catalogBytes,
+          bankBytes,
+          baseUrl: bad,
+        });
+        expect(res.ok, `expected rejection for ${JSON.stringify(bad)}`).toBe(false);
+        if (!res.ok) expect(res.error.length).toBeGreaterThan(5);
+      }
+    });
+
+    it("rejects a manifest missing its embedding bank entry", () => {
+      const res = buildHostedPackZipFromLocal({
+        manifest: { ...localManifest, banks: [] },
+        catalogBytes,
+        bankBytes,
+        baseUrl: "https://you.github.io/my-game-pack/",
+      });
+      expect(res.ok).toBe(false);
     });
   });
 });

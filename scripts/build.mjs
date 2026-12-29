@@ -288,6 +288,12 @@ export function bundleDeployMedia(mediaDir, out) {
     ...(raw.reelPoster ? { reelPoster: copySafeMediaFile(mediaDir, raw.reelPoster, outMediaDir) } : {}),
     ...(raw.walkthrough ? { walkthrough: copySafeMediaFile(mediaDir, raw.walkthrough, outMediaDir) } : {}),
     ...(raw.walkthroughPoster ? { walkthroughPoster: copySafeMediaFile(mediaDir, raw.walkthroughPoster, outMediaDir) } : {}),
+    ...(raw.extensionWalkthrough
+      ? { extensionWalkthrough: copySafeMediaFile(mediaDir, raw.extensionWalkthrough, outMediaDir) }
+      : {}),
+    ...(raw.extensionWalkthroughPoster
+      ? { extensionWalkthroughPoster: copySafeMediaFile(mediaDir, raw.extensionWalkthroughPoster, outMediaDir) }
+      : {}),
     defaultGame: typeof raw.defaultGame === "string" ? raw.defaultGame : raw.games[0].id,
     games: raw.games.map((game) => {
       const still = copySafeMediaFile(mediaDir, game.still, outMediaDir);
@@ -346,7 +352,10 @@ export function bundleDeployMedia(mediaDir, out) {
   const walkthroughMedia = rewritten.walkthrough
     ? { src: rewritten.walkthrough, poster: rewritten.walkthroughPoster ?? null }
     : null;
-  return { rewritten, defaultGame, defaultCard, demoSamples, walkthroughMedia };
+  const extensionWalkthroughMedia = rewritten.extensionWalkthrough
+    ? { src: rewritten.extensionWalkthrough, poster: rewritten.extensionWalkthroughPoster ?? null }
+    : null;
+  return { rewritten, defaultGame, defaultCard, demoSamples, walkthroughMedia, extensionWalkthroughMedia };
 }
 
 function sha256Hex(buf) {
@@ -720,13 +729,25 @@ export async function buildSite({
     for (const name of ["brand.css", "site.css", "site.js", "docs.css", "docs.js", "demo-hosted.css", "theme-init.js", "theme-toggle.js"]) {
       copyFileSync(join(publicDir, name), join(out, name));
     }
-    copyFileSync(join(publicDir, "packs", "index.html"), join(out, "packs", "index.html"));
     copyFileSync(join(publicDir, "privacy", "index.html"), join(out, "privacy", "index.html"));
     copyFileSync(join(publicDir, "studio", "index.html"), join(out, "studio", "index.html"));
     copyFileSync(join(publicDir, "studio", "studio.css"), join(out, "studio", "studio.css"));
     const toyPackResult = buildHostedToyPack({ toy: effectiveToy, toyPackDir: toyPack, out });
 
     const mediaBundle = media ? bundleDeployMedia(media, out) : null;
+    let packsHtml = readFileSync(join(publicDir, "packs", "index.html"), "utf-8");
+    const extWalkthrough = mediaBundle?.extensionWalkthroughMedia ?? null;
+    if (extWalkthrough) {
+      packsHtml = replaceOnce(
+        packsHtml,
+        "<!-- TABLETOPCV_EXTENSION_WALKTHROUGH_MEDIA -->",
+        `<div class="path-video-wrap"><div class="tcv-video-shell"><video class="path-video" controls playsinline preload="metadata" width="1280" height="720"${extWalkthrough.poster ? ` poster="${escapeAttr(extWalkthrough.poster)}"` : ""} src="${escapeAttr(extWalkthrough.src)}"></video><button type="button" class="tcv-video-play" aria-label="Play Chrome extension walkthrough video"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg></button></div><p class="path-video-cap">Walkthrough: build a pack, host 3 files, and share with Chrome viewers.</p></div>`,
+        "packs/index.html",
+      );
+    } else {
+      packsHtml = replaceOnce(packsHtml, "            <!-- TABLETOPCV_EXTENSION_WALKTHROUGH_MEDIA -->\n", "", "packs/index.html");
+    }
+    writeFileSync(join(out, "packs", "index.html"), packsHtml, "utf-8");
     const docsResult = await buildDocs({
       docsRoot,
       version: toolkitConfig.version ?? "0.24.0",

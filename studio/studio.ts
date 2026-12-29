@@ -297,6 +297,13 @@ const receiptBankSize = byId<HTMLElement>("receipt-bank-size");
 const receiptSha = byId<HTMLElement>("receipt-sha");
 const btnTestAnalyze = byId<HTMLButtonElement>("btn-test-analyze");
 const btnDownloadZip = byId<HTMLButtonElement>("btn-download-zip");
+const hostPackDisclosure = byId<HTMLDetailsElement>("host-pack-disclosure");
+const packHostUrl = byId<HTMLInputElement>("pack-host-url");
+const packHostError = byId<HTMLParagraphElement>("pack-host-error");
+const btnDownloadHostedZip = byId<HTMLButtonElement>("btn-download-hosted-zip");
+const packHostResult = byId<HTMLDivElement>("pack-host-result");
+const packHostManifestUrl = byId<HTMLElement>("pack-host-manifest-url");
+const btnCopyHostedUrl = byId<HTMLButtonElement>("btn-copy-hosted-url");
 
 // Worker state.
 let studioWorker: Worker | null = null;
@@ -982,6 +989,18 @@ function handleWorkerMessage(msg: WorkerToMainMessage): void {
       buildProgressText.textContent = "Build failed.";
     }
     pendingRequests.delete(msg.requestId);
+    return;
+  }
+
+  if (msg.type === "hostedZipDone" || msg.type === "hostedZipError") {
+    const pendingHost = pendingRequests.get(msg.requestId);
+    if (!pendingHost) return;
+    pendingRequests.delete(msg.requestId);
+    if (msg.type === "hostedZipError") {
+      pendingHost.reject(new Error(msg.message));
+    } else {
+      pendingHost.resolve(msg);
+    }
     return;
   }
 
@@ -3490,6 +3509,7 @@ function addImageFiles(files: readonly File[]): void {
     }
   }
   buildReceipt.hidden = true;
+  resetHostedPackUi(true);
   renderQueuedCards();
 }
 
@@ -3749,6 +3769,7 @@ btnBuildPack.addEventListener("click", () => {
 
   showError(buildError, null);
   buildReceipt.hidden = true;
+  resetHostedPackUi(true);
   buildProgressWrap.hidden = false;
   buildProgressFill.style.width = "0%";
   buildProgressBar.setAttribute("aria-valuenow", "0");
@@ -3801,6 +3822,170 @@ btnDownloadZip.addEventListener("click", () => {
     `${lastBuiltPackId || "tabletopcv"}-pack.zip`,
   );
 });
+
+const HOST_URL_HINT_ID = "pack-host-hint";
+const HOST_URL_ERROR_ID = "pack-host-error";
+
+function setHostUrlError(message: string | null): void {
+  const baseIds = (packHostUrl.getAttribute("aria-describedby") ?? HOST_URL_HINT_ID)
+    .split(/\s+/)
+    .filter((id) => id && id !== HOST_URL_ERROR_ID);
+  if (message) {
+    baseIds.push(HOST_URL_ERROR_ID);
+    packHostUrl.setAttribute("aria-describedby", baseIds.join(" "));
+    packHostUrl.setAttribute("aria-invalid", "true");
+    showError(packHostError, message);
+  } else {
+    packHostUrl.setAttribute("aria-describedby", baseIds.length > 0 ? baseIds.join(" ") : HOST_URL_HINT_ID);
+    packHostUrl.setAttribute("aria-invalid", "false");
+    showError(packHostError, null);
+  }
+}
+
+function resetHostedPackUi(closeDisclosure: boolean): void {
+  setHostUrlError(null);
+  packHostResult.hidden = true;
+  packHostManifestUrl.textContent = "";
+  delete btnCopyHostedUrl.dataset.copied;
+  delete btnCopyHostedUrl.dataset.failed;
+  const tip = btnCopyHostedUrl.parentElement?.querySelector(".copy-tip");
+  if (tip) tip.textContent = "";
+  if (closeDisclosure) hostPackDisclosure.open = false;
+}
+
+function isHostUrlBrowserInvalid(): boolean {
+  if (typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("selector(:user-invalid)")) {
+    return packHostUrl.matches(":user-invalid");
+  }
+  return packHostUrl.value.trim().length > 0 && !packHostUrl.validity.valid;
+}
+
+packHostUrl.addEventListener("blur", () => {
+  if (isHostUrlBrowserInvalid()) {
+    const msg = "Enter a valid public HTTPS folder URL (for example, https://you.github.io/my-game-pack/).";
+    setHostUrlError(msg);
+    announce(msg);
+  }
+});
+
+packHostUrl.addEventListener("input", () => {
+  if (!packHostResult.hidden) {
+    packHostResult.hidden = true;
+    packHostManifestUrl.textContent = "";
+  }
+  if (!packHostError.hidden && !isHostUrlBrowserInvalid()) {
+    setHostUrlError(null);
+  }
+});
+
+btnDownloadHostedZip.addEventListener("click", () => {
+  void (async () => {
+    if (!hasBuiltPack) {
+      setHostUrlError("Build a pack first before exporting a hosted zip.");
+      return;
+    }
+    const requestId = nextRequestId++;
+    btnDownloadHostedZip.disabled = true;
+    try {
+      const reply = await new Promise<WorkerToMainMessage>((resolve, reject) => {
+        pendingRequests.set(requestId, {
+          sessionToken: engineLoadToken,
+          resolve,
+          reject,
+        });
+        postToWorker({
+          type: "buildHostedZip",
+          requestId,
+          baseUrl: packHostUrl.value,
+        });
+      });
+      if (reply.type !== "hostedZipDone") return;
+      setHostUrlError(null);
+      const copy = new Uint8Array(reply.zipBytes);
+      downloadBlob(
+        new Blob([copy], { type: "application/zip" }),
+        `${reply.packId || "tabletopcv"}-hosted-pack.zip`,
+      );
+      packHostManifestUrl.textContent = reply.manifestUrl;
+      packHostResult.hidden = false;
+      announce("Hosted pack downloaded. Upload the 3 files, then share the pack URL.");
+    } catch (err) {
+      packHostResult.hidden = true;
+      packHostManifestUrl.textContent = "";
+      const msg = err instanceof Error ? err.message : String(err);
+      setHostUrlError(msg);
+      announce(msg);
+      packHostUrl.focus();
+    } finally {
+      btnDownloadHostedZip.disabled = false;
+    }
+  })();
+});
+
+function initStudioCopyButtons(): void {
+  const timers = new WeakMap<HTMLElement, number>();
+  let flip = false;
+
+  const runCopy = async (source: HTMLElement, button: HTMLElement): Promise<void> => {
+    const tip = button.parentElement?.querySelector(".copy-tip");
+    const prevTimer = timers.get(button);
+    if (prevTimer !== undefined) window.clearTimeout(prevTimer);
+    delete button.dataset.copied;
+    delete button.dataset.failed;
+    try {
+      await navigator.clipboard.writeText(source.textContent ?? "");
+      button.dataset.copied = "";
+      flip = !flip;
+      if (tip) tip.textContent = flip ? "Copied" : "Copied\u00A0";
+      timers.set(
+        button,
+        window.setTimeout(() => {
+          delete button.dataset.copied;
+          if (tip) tip.textContent = "";
+        }, 2000),
+      );
+    } catch {
+      button.dataset.failed = "";
+      if (tip) tip.textContent = "Couldn't copy";
+      timers.set(
+        button,
+        window.setTimeout(() => {
+          delete button.dataset.failed;
+          if (tip) tip.textContent = "";
+        }, 2500),
+      );
+    }
+  };
+
+  if ("CommandEvent" in window) {
+    // Native `command` events do not bubble: listen in the capture phase on document.
+    document.addEventListener(
+      "command",
+      (rawEvent) => {
+        const event = rawEvent as Event & { command?: string; source?: EventTarget | null };
+        if (event.command !== "--copy") return;
+        if (event.target instanceof HTMLElement && event.source instanceof HTMLElement) {
+          void runCopy(event.target, event.source);
+        }
+      },
+      true,
+    );
+  } else {
+    document.addEventListener("click", (event) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const button = target.closest('button[command="--copy"]');
+      if (!(button instanceof HTMLElement)) return;
+      const targetId = button.getAttribute("commandfor");
+      const source = targetId ? document.getElementById(targetId) : null;
+      if (source instanceof HTMLElement) {
+        void runCopy(source, button);
+      }
+    });
+  }
+}
+
+initStudioCopyButtons();
 
 btnTestAnalyze.addEventListener("click", () => {
   void (async () => {

@@ -496,6 +496,10 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(html).toContain('id="tab-build"');
     expect(html).toContain("tabletopcv serve");
     expect(html).toContain('href="/docs/serve/"');
+    expect(html).toContain("v0.24.0");
+    expect(html).not.toContain("v0.20.0");
+    expect(html).toContain('<a class="btn" href="/packs/#extension">Chrome extension</a>');
+    expect(html).toContain('<a href="/packs/#extension">Chrome extension</a>');
     expect(html).not.toContain("Open replay inspector");
     expect(html).not.toContain("Extensions &amp; broadcast tools");
     expect(html).not.toContain('href="/demo/"');
@@ -522,6 +526,17 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(packsHtml).toContain("98,895 physical cards");
     expect(packsHtml).toContain("Build a pack</a>");
     expect(packsHtml).toContain('href="/studio/#build"');
+    expect(packsHtml).toContain('href="#extension">Chrome extension</a>');
+    expect(packsHtml).toContain('id="extension"');
+    expect(packsHtml).toContain("Watch on YouTube &amp; Twitch.");
+    expect(packsHtml).toContain("https://github.com/ryangswe/tabletopcv/tree/main/extension");
+    expect(packsHtml).toContain("Hugging Face Datasets, GitHub Pages, or object storage");
+    expect(packsHtml).not.toContain("GitHub Releases");
+    expect(packsHtml).toContain('href="/docs/extension/"');
+    expect(packsHtml).toContain('href="/docs/pack-spec/"');
+    for (const m of packsHtml.matchAll(/<summary\b[^>]*>([\s\S]*?)<\/summary>/gi)) {
+      expect(m[1]).not.toMatch(/<h[1-6]\b/i);
+    }
     expect(packsHtml).toContain('href="/studio/?game=mtg"');
     expect(packsHtml).toContain('href="/studio/?game=pokemon"');
     expect(packsHtml).toContain('href="/studio/?game=yugioh"');
@@ -792,6 +807,20 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(ogDescMatch?.[1]).toBe(descMatch?.[1]);
     expect(studioHtml).toContain("Test in Studio");
     expect(studioHtml).toContain("Download Pack (.zip)");
+    expect(studioHtml).toContain('id="host-pack-disclosure"');
+    expect(studioHtml).toContain("Share online (GitHub Pages or Hugging Face)");
+    expect(studioHtml).toContain('id="pack-host-hint"');
+    expect(studioHtml).toContain('id="pack-host-url"');
+    expect(studioHtml).toContain('type="url"');
+    expect(studioHtml).toContain('aria-describedby="pack-host-hint" aria-invalid="false"');
+    expect(studioHtml).toContain('id="pack-host-error"');
+    expect(studioHtml).toContain('id="btn-download-hosted-zip"');
+    expect(studioHtml).toContain('id="pack-host-result"');
+    expect(studioHtml).toContain('id="btn-copy-hosted-url" command="--copy" commandfor="pack-host-manifest-url"');
+    expect(studioHtml).toContain('href="/packs/#extension"');
+    for (const m of studioHtml.matchAll(/<summary\b[^>]*>([\s\S]*?)<\/summary>/gi)) {
+      expect(m[1]).not.toMatch(/<h[1-6]\b/i);
+    }
     expect(studioHtml).not.toMatch(/\sstyle="/i);
     expect(studioHtml).not.toMatch(/\sonclick="/i);
     expect(studioHtml).not.toContain("—");
@@ -869,7 +898,14 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     const siteCssCheck = readFileSync(join(publicDir, "site.css"), "utf-8");
     expect(siteCssCheck).toContain("grid-template-columns: repeat(3, minmax(0, 1fr));");
     expect(siteCssCheck).toContain("@container (max-width: 260px)");
+    const builtPacksNoMedia = readFileSync(join(out, "packs", "index.html"), "utf-8");
+    expect(builtPacksNoMedia).not.toContain("TABLETOPCV_EXTENSION_WALKTHROUGH_MEDIA");
+    expect(studioWorkerTs).toContain("buildHostedPackZipFromLocal");
+    expect(studioWorkerTs).toContain("buildHostedZip");
+    expect(studioWorkerTs).toContain("hostedZipDone");
+    expect(studioWorkerTs).toContain("hostedZipError");
     const siteJsCheck = readFileSync(join(publicDir, "site.js"), "utf-8");
+    expect(siteJsCheck).toContain("Paste it into TabletopCV Pack Manager or tabletopcv serve.");
     expect(siteJsCheck).not.toContain("EXT_ID_STORE");
     expect(siteJsCheck).toContain("Object.hasOwn(PACK_DIRECTORY");
     expect(siteJsCheck).toContain("response?.ok === true");
@@ -1094,6 +1130,8 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     writeFileSync(join(mediaDir, "reel-poster.webp"), Buffer.from("webp-poster"));
     writeFileSync(join(mediaDir, "walkthrough-web.mp4"), Buffer.from("mp4-walkthrough"));
     writeFileSync(join(mediaDir, "walkthrough-poster.webp"), Buffer.from("webp-walkthrough-poster"));
+    writeFileSync(join(mediaDir, "ext-walkthrough-web.mp4"), Buffer.from("mp4-ext-walkthrough"));
+    writeFileSync(join(mediaDir, "ext-walkthrough-poster.webp"), Buffer.from("webp-ext-walkthrough-poster"));
     writeFileSync(
       join(mediaDir, "manifest.json"),
       JSON.stringify({
@@ -1101,6 +1139,8 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
         reelPoster: "reel-poster.webp",
         walkthrough: "walkthrough-web.mp4",
         walkthroughPoster: "walkthrough-poster.webp",
+        extensionWalkthrough: "ext-walkthrough-web.mp4",
+        extensionWalkthroughPoster: "ext-walkthrough-poster.webp",
         defaultGame: "riftbound",
         games: fiveGames.map((g, i) => ({
           id: g.id,
@@ -1138,6 +1178,8 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(existsSync(join(out, "media", "reel-web.mp4"))).toBe(true);
     expect(existsSync(join(out, "media", "walkthrough-web.mp4"))).toBe(true);
     expect(existsSync(join(out, "media", "walkthrough-poster.webp"))).toBe(true);
+    expect(existsSync(join(out, "media", "ext-walkthrough-web.mp4"))).toBe(true);
+    expect(existsSync(join(out, "media", "ext-walkthrough-poster.webp"))).toBe(true);
     expect(existsSync(join(out, "demo", "index.html"))).toBe(false);
     for (const g of fiveGames) {
       expect(existsSync(join(out, "media", "games", g.id, "still.webp"))).toBe(true);
@@ -1157,6 +1199,12 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(startHereHtml).toContain('class="docs-walkthrough"');
     expect(startHereHtml).toContain('src="/media/walkthrough-web.mp4"');
     expect(startHereHtml).toContain('poster="/media/walkthrough-poster.webp"');
+
+    const packsMediaHtml = readFileSync(join(out, "packs", "index.html"), "utf-8");
+    expect(packsMediaHtml).toContain('class="tcv-video-shell"');
+    expect(packsMediaHtml).toContain('src="/media/ext-walkthrough-web.mp4"');
+    expect(packsMediaHtml).toContain('poster="/media/ext-walkthrough-poster.webp"');
+    expect(packsMediaHtml).not.toContain("TABLETOPCV_EXTENSION_WALKTHROUGH_MEDIA");
 
     const inspectMediaHtml = readFileSync(join(out, "inspect", "index.html"), "utf-8");
     expect(inspectMediaHtml).toContain("/media/games/riftbound/still.webp");
@@ -1181,7 +1229,7 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(manifestOut.games[0]!.cards[0]!.thumb).toBe("/media/games/riftbound/thumbs/OGN-251.webp");
     expect(manifestOut.games[4]!.still).toBe("/media/games/vanguard/still.webp");
 
-    // Verify bundleDeployMedia rejects path traversal in sampleClip.
+    // Verify bundleDeployMedia rejects path traversal in sampleClip and extensionWalkthrough.
     const badMediaDir = join(work, "media-bad-sample-clip");
     const badOut = join(work, "dist-bad-sample-clip");
     mkdirSync(join(badMediaDir, "games", "riftbound"), { recursive: true });
@@ -1205,6 +1253,21 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     // @ts-expect-error: plain .mjs build script without declarations
     const { bundleDeployMedia } = await import("../scripts/build.mjs");
     expect(() => bundleDeployMedia(badMediaDir, badOut)).toThrow(/escapes --media directory/);
+
+    const badExtMediaDir = join(work, "media-bad-ext-walkthrough");
+    mkdirSync(join(badExtMediaDir, "games", "riftbound"), { recursive: true });
+    writeFileSync(join(badExtMediaDir, "games", "riftbound", "still.webp"), Buffer.from("ok"));
+    writeFileSync(
+      join(badExtMediaDir, "manifest.json"),
+      JSON.stringify({
+        defaultGame: "riftbound",
+        extensionWalkthrough: "../../escape.mp4",
+        games: [{ id: "riftbound", label: "Riftbound", still: "games/riftbound/still.webp", cards: [] }],
+      }),
+    );
+    expect(() => bundleDeployMedia(badExtMediaDir, join(work, "dist-bad-ext-walkthrough"))).toThrow(
+      /escapes --media directory/,
+    );
 
     // Verify bundleDeployMedia copies safe sample-replay thumbs and rejects thumb traversal.
     const thumbMediaDir = join(work, "media-replay-thumbs");
