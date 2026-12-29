@@ -1693,9 +1693,12 @@
 }
 
 .studio-host-url-block pre {
-  padding: 12px 52px 12px 12px;
+  padding: 12px 48px 12px 12px;
   font-size: 0.75rem;
   line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-x: hidden;
 }
 
 .studio-host-result-link {
