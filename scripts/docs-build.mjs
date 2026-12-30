@@ -570,8 +570,9 @@ function renderDocsShell({
       </a>
       <nav class="tcv-nav" aria-label="Primary">
         <a href="/studio/">Studio</a>
+        <a href="/packs/">Packs</a>
         <a href="/docs/" aria-current="page">Docs</a>
-        <a href="${escapeHtml(repoUrl)}" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a class="tcv-nav-gh" href="${escapeHtml(repoUrl)}" target="_blank" rel="noopener noreferrer">GitHub</a>
         <button type="button" class="tcv-theme-toggle" id="theme-toggle">
           <span class="theme-opt-dark">
             ${MOON_SVG}
@@ -651,21 +652,15 @@ function renderDocsShell({
 
   <footer class="site-footer">
     <div class="wrap footer-row">
-      <nav class="footer-links" aria-label="Footer">
-        <a href="/packs/">Build a game pack</a>
-        <a href="/inspect/">Replay inspector</a>
-        <a href="/docs/">Docs</a>
-        <a href="${escapeHtml(repoUrl)}" target="_blank" rel="noopener noreferrer">GitHub</a>
-        <a href="https://discord.gg/dsmmyU6RTG" target="_blank" rel="noopener noreferrer">Discord</a>
-        <a href="https://pypi.org/project/tabletopcv/" target="_blank" rel="noopener noreferrer">PyPI (v${escapeHtml(version)})</a>
-        <a href="https://www.npmjs.com/package/@tabletopcv/core" target="_blank" rel="noopener noreferrer">npm (@tabletopcv/core)</a>
-        <a href="/privacy/">Privacy</a>
-        <a href="/notices.txt">Third-party notices</a>
-        <a href="mailto:support@tabletop.cv">support@tabletop.cv</a>
+      <nav class="footer-map" aria-label="Footer">
+        <p><b>Use it</b><a href="/studio/">Studio</a><a href="/packs/">Game packs</a><a href="/packs/#extension">Chrome extension</a></p>
+        <p><b>Run it</b><a href="/docs/bridge/">OBS bridge</a><a href="/docs/serve/">Local API</a><a href="/docs/">Browser SDK</a><a href="/inspect/">Vision debugger</a></p>
+        <p><b>Project</b><a href="/docs/"${canonicalPath === "/docs/" ? ' aria-current="page"' : ""}>Docs</a><a href="${escapeHtml(repoUrl)}" target="_blank" rel="noopener noreferrer">GitHub</a><a href="https://discord.gg/dsmmyU6RTG" target="_blank" rel="noopener noreferrer">Discord</a><a href="https://pypi.org/project/tabletopcv/" target="_blank" rel="noopener noreferrer">PyPI (v${escapeHtml(version)})</a><a href="https://www.npmjs.com/package/@tabletopcv/core" target="_blank" rel="noopener noreferrer">npm (@tabletopcv/core)</a><a href="/privacy/">Privacy</a><a href="/notices.txt">Third-party notices</a><a href="mailto:support@tabletop.cv">support@tabletop.cv</a></p>
       </nav>
       <p class="footer-note">
-        Apache-2.0 open source. Independent fan and developer toolkit; not endorsed by Riot Games,
-        The Pokémon Company, Bandai, Konami, or Bushiroad.
+        Apache-2.0 open source. Independent fan and developer toolkit; not endorsed by Wizards
+        of the Coast, The Pokémon Company, Konami, Bandai, Ravensburger, Disney, Riot Games, or
+        Bushiroad.
       </p>
     </div>
   </footer>
@@ -683,7 +678,19 @@ function renderDocsIndexBody(summariesBySlug) {
       badge: "Start",
       title: "Start Here",
       slug: "start-here",
-      blurb: "Pick your path from live browser demo to your own game, Game Packs, or training.",
+      blurb: "Pick your path from Studio to your own game, Game Packs, local API, or training.",
+    },
+    {
+      badge: "Local API",
+      title: "Local HTTP API",
+      slug: "serve",
+      blurb: "Run tabletopcv serve locally for POST /v1/recognize, POST /v1/timeline, and OpenAPI 3.1.",
+    },
+    {
+      badge: "OBS Bridge",
+      title: "Broadcast Bridge",
+      slug: "bridge",
+      blurb: "Transparent OBS Browser Source (/overlay), live producer desk (/desk), and /v2/events SSE.",
     },
     {
       badge: "Pack v1",
@@ -699,9 +706,9 @@ function renderDocsIndexBody(summariesBySlug) {
     },
     {
       badge: "Extension",
-      title: "Browser Extension",
+      title: "Chrome Extension",
       slug: "extension",
-      blurb: "Load Game Packs into the TabletopCV extension or build a custom extension.",
+      blurb: "Load Game Packs into the TabletopCV Chrome extension or build a custom extension.",
     },
   ];
 
@@ -757,7 +764,6 @@ export async function buildDocs({
   version: explicitVersion = null,
   outDir,
   repoUrl = "https://github.com/ryangswe/tabletopcv",
-  walkthroughMedia = null,
 }) {
   const docsSrcDir = join(docsRoot, "docs");
   const docsOutDir = join(outDir, "docs");
@@ -896,17 +902,7 @@ export async function buildDocs({
     };
 
     marked.use({ renderer });
-    let bodyHtml = marked.parse(rawMd);
-    if (slug === "start-here" && walkthroughMedia?.src) {
-      const posterAttr = walkthroughMedia.poster ? ` poster="${escapeHtml(walkthroughMedia.poster)}"` : "";
-      const walkthroughBlock = `<figure class="docs-walkthrough"><div class="tcv-video-shell"><video controls playsinline preload="metadata" width="1280" height="720"${posterAttr} src="${escapeHtml(walkthroughMedia.src)}"></video><button type="button" class="tcv-video-play" aria-label="Play 0:33 walkthrough video"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg></button></div><figcaption>0:33 walkthrough: from a card list and match video to live card hovers.</figcaption></figure>\n`;
-      const h1End = bodyHtml.indexOf("</h1>");
-      if (h1End >= 0) {
-        bodyHtml = `${bodyHtml.slice(0, h1End + 5)}\n${walkthroughBlock}${bodyHtml.slice(h1End + 5)}`;
-      } else {
-        bodyHtml = `${walkthroughBlock}${bodyHtml}`;
-      }
-    }
+    const bodyHtml = marked.parse(rawMd);
     const summary = extractSummary(rawMd);
     const h1Match = rawMd.match(/^#\s+(.+)$/m);
     const pageHeading = h1Match ? stripInlineMarkdown(h1Match[1]) : navTitle;

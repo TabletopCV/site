@@ -48,6 +48,14 @@ export function demoRedirectTarget(url: URL): string | null {
   return null;
 }
 
+/** Return the 301 Location URL for the `/extension` shortcut route (`/packs/#extension`). */
+export function extensionRedirectTarget(url: URL): string | null {
+  if (url.pathname === "/extension" || url.pathname === "/extension/") {
+    return "/packs/#extension";
+  }
+  return null;
+}
+
 /** Route-scoped Content-Security-Policy header for `pathname`. */
 export function cspForPath(pathname: string): string {
   if (pathname === "/inspect" || pathname.startsWith("/inspect/")) {
@@ -338,12 +346,12 @@ export async function handleRequest(
   const url = new URL(request.url);
 
   // 1. Canonical 301 redirect from www.tabletop.cv / tabletopcv.com / www.tabletopcv.com
-  //    (collapsing legacy /demo* paths into a single hop to https://tabletop.cv/studio/).
+  //    (collapsing legacy /demo* and /extension shortcuts into a single hop).
   const target = redirectTarget(url);
   if (target !== null) {
     const targetUrl = new URL(target);
-    const collapsedDemo = demoRedirectTarget(targetUrl);
-    const location = collapsedDemo ? `https://${CANONICAL_HOST}${collapsedDemo}` : target;
+    const collapsed = demoRedirectTarget(targetUrl) ?? extensionRedirectTarget(targetUrl);
+    const location = collapsed ? `https://${CANONICAL_HOST}${collapsed}` : target;
     return new Response(null, {
       status: 301,
       headers: {
@@ -354,13 +362,13 @@ export async function handleRequest(
     });
   }
 
-  // 1b. Redirect legacy /demo and /demo/* routes to the unified /studio/ workbench.
-  const demoTarget = demoRedirectTarget(url);
-  if (demoTarget !== null) {
+  // 1b. Redirect legacy /demo/* routes to /studio/ and /extension shortcut to /packs/#extension.
+  const routeRedirect = demoRedirectTarget(url) ?? extensionRedirectTarget(url);
+  if (routeRedirect !== null) {
     return new Response(null, {
       status: 301,
       headers: {
-        Location: demoTarget,
+        Location: routeRedirect,
         "Cache-Control": "public, max-age=3600",
         "X-Content-Type-Options": "nosniff",
       },

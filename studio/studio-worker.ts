@@ -20,6 +20,7 @@ import {
   HAND_CLASS,
   type PackArtTemplate,
   packArtOrigin,
+  type PackManifestV1,
   parseBankBinary,
   parseCatalog,
   Pipeline,
@@ -49,7 +50,7 @@ import {
   PACK_LIMITS,
   spatialShapeMismatch,
 } from "@tabletopcv/core/internal";
-import { formatBytes } from "./studio-helpers.js";
+import { buildHostedPackZipFromLocal, formatBytes } from "./studio-helpers.js";
 import type {
   BoostSummary,
   BuildPackItemMeta,
@@ -202,6 +203,11 @@ const remoteBundleInFlight = new Map<RemoteGameKey, Promise<CustomPackBundle>>()
 const modelBytesCache = new Map<string, Uint8Array>();
 
 let customBuiltBundle: CustomPackBundle | null = null;
+let lastBuiltPack: {
+  manifest: PackManifestV1;
+  catalogBytes: Uint8Array;
+  bankBytes: Uint8Array;
+} | null = null;
 let customLocalBundle: CustomPackBundle | null = null;
 let activeEngine: ActiveEngine | null = null;
 let activeScanner: CardAppearanceScanner | null = null;
@@ -1404,6 +1410,11 @@ async function handleBuildPack(
       acceptDelta: built.manifest.banks[0]!.acceptDelta,
       rotationRetry: built.manifest.banks[0]!.rotationRetry ?? true,
     };
+    lastBuiltPack = {
+      manifest: built.manifest,
+      catalogBytes: built.catalogBytes,
+      bankBytes: built.bankBytes,
+    };
     if (activeEngine?.key === "built") {
       activeEngine = null;
       sentMetadataKey = null;
@@ -1518,6 +1529,46 @@ ctx.addEventListener("message", (event: MessageEvent<MainToWorkerMessage>) => {
         activeBuildAbort.abort();
         rejectAllPendingPixels(new DOMException("Pack build cancelled", "AbortError"));
       }
+      return;
+    }
+
+    case "buildHostedZip": {
+      if (!lastBuiltPack) {
+        post({
+          type: "hostedZipError",
+          requestId: msg.requestId,
+          message: "Build a pack first before exporting a hosted zip.",
+        });
+        return;
+      }
+      const res = buildHostedPackZipFromLocal({
+        manifest: lastBuiltPack.manifest,
+        catalogBytes: lastBuiltPack.catalogBytes,
+        bankBytes: lastBuiltPack.bankBytes,
+        baseUrl: msg.baseUrl,
+        ...(msg.artUrlTemplate !== undefined ? { artUrlTemplate: msg.artUrlTemplate } : {}),
+        ...(msg.artAttribution !== undefined ? { artAttribution: msg.artAttribution } : {}),
+      });
+      if (!res.ok) {
+        post({
+          type: "hostedZipError",
+          requestId: msg.requestId,
+          message: res.error,
+        });
+        return;
+      }
+      const zipCopy = new Uint8Array(res.zipBytes.byteLength);
+      zipCopy.set(res.zipBytes);
+      post(
+        {
+          type: "hostedZipDone",
+          requestId: msg.requestId,
+          packId: lastBuiltPack.manifest.packId,
+          manifestUrl: res.manifestUrl,
+          zipBytes: zipCopy.buffer,
+        },
+        [zipCopy.buffer],
+      );
       return;
     }
 

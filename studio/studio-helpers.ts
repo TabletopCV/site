@@ -1,7 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Pure helper utilities for TabletopCV Studio (/studio/), extracted for unit testing.
 
-import type { CardAppearance, PackArtTemplate, Point, Quad } from "@tabletopcv/core";
+import {
+  buildZipBytes,
+  type CardAppearance,
+  type PackArtTemplate,
+  type PackManifestV1,
+  type Point,
+  type Quad,
+  UNIVERSAL_MODEL_PROFILE,
+  validatePackManifest,
+} from "@tabletopcv/core";
 import { pointInQuad } from "@tabletopcv/core/experimental";
 
 export const VIDEO_CONTROLS_BAND_PX = 72;
@@ -672,4 +681,193 @@ export function findReplayFrameAtTime(
     else hi = mid - 1;
   }
   return frames[lo]!;
+}
+
+export interface BuildHostedPackZipInput {
+  readonly manifest: PackManifestV1;
+  readonly catalogBytes: Uint8Array;
+  readonly bankBytes: Uint8Array;
+  readonly baseUrl: string;
+  readonly artUrlTemplate?: string;
+  readonly artAttribution?: string;
+}
+
+export type BuildHostedPackZipResult =
+  | { readonly ok: true; readonly manifestUrl: string; readonly zipBytes: Uint8Array }
+  | { readonly ok: false; readonly error: string };
+
+function rawBaseUrlHasTraversal(rawUrl: string): boolean {
+  const afterScheme = rawUrl.slice(8); // after "https://"
+  const slash = afterScheme.indexOf("/");
+  if (slash < 0) return false;
+  const rawPath = afterScheme.slice(slash);
+  if (rawPath.includes("\\") || rawPath.toLowerCase().includes("%5c")) return true;
+  for (const seg of rawPath.split("/")) {
+    if (!seg) continue;
+    const decodedDots = seg.replace(/%2e/gi, ".");
+    if (decodedDots === "." || decodedDots === ".." || seg.toLowerCase().includes("%2f")) return true;
+  }
+  return false;
+}
+
+/**
+ * Rewrite an in-memory local Pack v1 manifest for static HTTPS hosting, validate the remote
+ * manifest with `@tabletopcv/core` (`universal-v0.24`), and re-zip the 3 pack files with zero
+ * re-embedding.
+ */
+export function buildHostedPackZipFromLocal(input: BuildHostedPackZipInput): BuildHostedPackZipResult {
+  const raw = input.baseUrl.trim();
+  if (!raw) {
+    return {
+      ok: false,
+      error: "Enter the public HTTPS folder URL where you will upload the 3 files (for example, https://you.github.io/my-game-pack/).",
+    };
+  }
+  if (/[\s\x00-\x1f\x7f<>\\]/.test(raw)) {
+    return {
+      ok: false,
+      error: "Hosting URL cannot contain spaces, backslashes, or control characters.",
+    };
+  }
+  if (raw.includes("?") || raw.includes("#")) {
+    return {
+      ok: false,
+      error: "Use a folder URL without query parameters or hash fragments.",
+    };
+  }
+  if (!/^https:\/\/[^/]/i.test(raw)) {
+    return {
+      ok: false,
+      error: "Enter a full public https:// folder URL (for example, https://you.github.io/my-game-pack/).",
+    };
+  }
+  if (rawBaseUrlHasTraversal(raw)) {
+    return {
+      ok: false,
+      error: "Hosting URL path cannot contain relative or encoded traversal segments.",
+    };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return {
+      ok: false,
+      error: "Enter a valid public https:// folder URL (for example, https://you.github.io/my-game-pack/).",
+    };
+  }
+  if (parsed.protocol !== "https:" || parsed.username !== "" || parsed.password !== "") {
+    return {
+      ok: false,
+      error: "Hosting URL must use https:// without embedded credentials.",
+    };
+  }
+  const rawAuthority = raw.slice(8).split(/[/?#]/, 1)[0] ?? "";
+  if (rawAuthority.includes("@")) {
+    return {
+      ok: false,
+      error: "Hosting URL must not embed credentials.",
+    };
+  }
+
+  // Strip an accidentally pasted `/tabletopcv-pack.json` from the path ONLY (never touching origin).
+  const collapsedPath = parsed.pathname.replace(/\/{2,}/g, "/");
+  const trimmedPath = collapsedPath.replace(/\/+$/, "");
+  const withoutManifest = trimmedPath.toLowerCase().endsWith("/tabletopcv-pack.json")
+    ? trimmedPath.slice(0, -"/tabletopcv-pack.json".length).replace(/\/+$/, "")
+    : trimmedPath;
+  const normalizedBase = `${parsed.origin}${withoutManifest}/`;
+
+  const bank = input.manifest.banks[0];
+  if (!bank) {
+    return { ok: false, error: "The built pack is missing its embedding bank entry." };
+  }
+
+  const catalogUrl = `${normalizedBase}catalog.json`;
+  const bankUrl = `${normalizedBase}bank.bin`;
+  const manifestUrl = `${normalizedBase}tabletopcv-pack.json`;
+
+  const rawArtTpl = (input.artUrlTemplate ?? "").trim();
+  let artSection:
+    | { readonly mode: "namesOnly" }
+    | { readonly mode: "template"; readonly urlTemplate: string; readonly attribution: string; readonly attributionUrl: null } = {
+    mode: "namesOnly",
+  };
+  if (rawArtTpl.length > 0) {
+    let defaultCredit = "Card art";
+    try {
+      const parsedArt = new URL(rawArtTpl.replace(/\{[^}]*\}/g, "placeholder"));
+      if (parsedArt.hostname) {
+        defaultCredit = `Card art via ${parsedArt.hostname}`;
+      }
+    } catch {
+      // Let validatePackManifest produce the canonical error below.
+    }
+    const credit = (input.artAttribution ?? "").trim() || defaultCredit;
+    artSection = {
+      mode: "template",
+      urlTemplate: rawArtTpl,
+      attribution: credit,
+      attributionUrl: null,
+    };
+  }
+
+  const hostedManifest = {
+    schemaVersion: input.manifest.schemaVersion,
+    packId: input.manifest.packId,
+    displayName: input.manifest.displayName,
+    shortName: input.manifest.shortName,
+    version: input.manifest.version,
+    cardFormat: input.manifest.cardFormat,
+    languages: [...input.manifest.languages],
+    catalog: {
+      url: catalogUrl,
+      sha256: input.manifest.catalog.sha256,
+      bytes: input.manifest.catalog.bytes,
+      ...(input.manifest.catalog.cardCount !== undefined ? { cardCount: input.manifest.catalog.cardCount } : {}),
+    },
+    banks: [
+      {
+        modelProfile: bank.modelProfile,
+        recognizerId: bank.recognizerId,
+        dim: bank.dim,
+        url: bankUrl,
+        sha256: bank.sha256,
+        bytes: bank.bytes,
+        acceptTau: bank.acceptTau,
+        acceptDelta: bank.acceptDelta,
+        ...(bank.rotationRetry !== undefined ? { rotationRetry: bank.rotationRetry } : {}),
+      },
+    ],
+    art: artSection,
+    streamMatchers: {
+      twitchCategories: [...input.manifest.streamMatchers.twitchCategories],
+      youtubeTitlePatterns: [...input.manifest.streamMatchers.youtubeTitlePatterns],
+    },
+    homepage: input.manifest.homepage,
+    license: input.manifest.license,
+  };
+
+  const validation = validatePackManifest(hostedManifest, {
+    expectedMode: "remote",
+    modelProfile: UNIVERSAL_MODEL_PROFILE,
+  });
+  if (!validation.ok || !validation.manifest) {
+    const messages: string[] = [];
+    for (const issue of validation.issues) {
+      if (!messages.includes(issue.message)) messages.push(issue.message);
+    }
+    const detail = messages.join("; ") || "Invalid HTTPS hosting URL.";
+    return { ok: false, error: `Could not create hosted pack: ${detail}` };
+  }
+
+  const manifestBytes = new TextEncoder().encode(`${JSON.stringify(validation.manifest, null, 2)}\n`);
+  const zipBytes = buildZipBytes([
+    { name: "tabletopcv-pack.json", bytes: manifestBytes },
+    { name: "catalog.json", bytes: input.catalogBytes },
+    { name: "bank.bin", bytes: input.bankBytes },
+  ]);
+
+  return { ok: true, manifestUrl, zipBytes };
 }

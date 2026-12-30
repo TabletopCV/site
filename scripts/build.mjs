@@ -83,6 +83,7 @@ let resvgInitPromise = null;
 
 function adaptiveBrandHeader(activeRoute, repoUrl) {
   const studioCurrent = activeRoute === "studio" ? ' aria-current="page"' : "";
+  const packsCurrent = activeRoute === "packs" ? ' aria-current="page"' : "";
   return `<header class="tcv-header">
   <div class="tcv-header-inner">
     <a class="tcv-brand" href="/" aria-label="TabletopCV home">
@@ -97,8 +98,9 @@ function adaptiveBrandHeader(activeRoute, repoUrl) {
     </a>
     <nav class="tcv-nav" aria-label="Primary">
       <a href="/studio/"${studioCurrent}>Studio</a>
+      <a href="/packs/"${packsCurrent}>Packs</a>
       <a href="/docs/">Docs</a>
-      <a href="${repoUrl}" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a class="tcv-nav-gh" href="${repoUrl}" target="_blank" rel="noopener noreferrer">GitHub</a>
       <button type="button" class="tcv-theme-toggle" id="theme-toggle">
         <span class="theme-opt-dark">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
@@ -112,6 +114,23 @@ function adaptiveBrandHeader(activeRoute, repoUrl) {
     </nav>
   </div>
 </header>`;
+}
+
+function adaptiveInspectFooter(repoUrl, version) {
+  return `<footer class="site-footer">
+  <div class="footer-row">
+    <nav class="footer-map" aria-label="Footer">
+      <p><b>Use it</b><a href="/studio/">Studio</a><a href="/packs/">Game packs</a><a href="/packs/#extension">Chrome extension</a></p>
+      <p><b>Run it</b><a href="/docs/bridge/">OBS bridge</a><a href="/docs/serve/">Local API</a><a href="/docs/">Browser SDK</a><a href="/inspect/" aria-current="page">Vision debugger</a></p>
+      <p><b>Project</b><a href="/docs/">Docs</a><a href="${escapeAttr(repoUrl)}" target="_blank" rel="noopener noreferrer">GitHub</a><a href="https://discord.gg/dsmmyU6RTG" target="_blank" rel="noopener noreferrer">Discord</a><a href="https://pypi.org/project/tabletopcv/" target="_blank" rel="noopener noreferrer">PyPI (v${escapeAttr(version)})</a><a href="https://www.npmjs.com/package/@tabletopcv/core" target="_blank" rel="noopener noreferrer">npm (@tabletopcv/core)</a><a href="/privacy/">Privacy</a><a href="/notices.txt">Third-party notices</a><a href="mailto:support@tabletop.cv">support@tabletop.cv</a></p>
+    </nav>
+    <p class="footer-note">
+      Apache-2.0 open source. Independent fan and developer toolkit; not endorsed by Wizards
+      of the Coast, The Pokémon Company, Konami, Bandai, Ravensburger, Disney, Riot Games, or
+      Bushiroad.
+    </p>
+  </div>
+</footer>`;
 }
 
 function replaceOnce(html, needle, replacement, label) {
@@ -288,6 +307,15 @@ export function bundleDeployMedia(mediaDir, out) {
     ...(raw.reelPoster ? { reelPoster: copySafeMediaFile(mediaDir, raw.reelPoster, outMediaDir) } : {}),
     ...(raw.walkthrough ? { walkthrough: copySafeMediaFile(mediaDir, raw.walkthrough, outMediaDir) } : {}),
     ...(raw.walkthroughPoster ? { walkthroughPoster: copySafeMediaFile(mediaDir, raw.walkthroughPoster, outMediaDir) } : {}),
+    ...(raw.extensionWalkthrough
+      ? {
+          extensionWalkthrough: copySafeMediaFile(mediaDir, raw.extensionWalkthrough, outMediaDir),
+          ...(raw.extensionWalkthroughPoster
+            ? { extensionWalkthroughPoster: copySafeMediaFile(mediaDir, raw.extensionWalkthroughPoster, outMediaDir) }
+            : {}),
+        }
+      : {}),
+    ...(raw.bridgeDeskPreview ? { bridgeDeskPreview: copySafeMediaFile(mediaDir, raw.bridgeDeskPreview, outMediaDir) } : {}),
     defaultGame: typeof raw.defaultGame === "string" ? raw.defaultGame : raw.games[0].id,
     games: raw.games.map((game) => {
       const still = copySafeMediaFile(mediaDir, game.still, outMediaDir);
@@ -346,7 +374,11 @@ export function bundleDeployMedia(mediaDir, out) {
   const walkthroughMedia = rewritten.walkthrough
     ? { src: rewritten.walkthrough, poster: rewritten.walkthroughPoster ?? null }
     : null;
-  return { rewritten, defaultGame, defaultCard, demoSamples, walkthroughMedia };
+  const extensionWalkthroughMedia = rewritten.extensionWalkthrough
+    ? { src: rewritten.extensionWalkthrough, poster: rewritten.extensionWalkthroughPoster ?? null }
+    : null;
+  const bridgeDeskPreview = rewritten.bridgeDeskPreview ?? null;
+  return { rewritten, defaultGame, defaultCard, demoSamples, walkthroughMedia, extensionWalkthroughMedia, bridgeDeskPreview };
 }
 
 function sha256Hex(buf) {
@@ -720,24 +752,39 @@ export async function buildSite({
     for (const name of ["brand.css", "site.css", "site.js", "docs.css", "docs.js", "demo-hosted.css", "theme-init.js", "theme-toggle.js"]) {
       copyFileSync(join(publicDir, name), join(out, name));
     }
-    copyFileSync(join(publicDir, "packs", "index.html"), join(out, "packs", "index.html"));
     copyFileSync(join(publicDir, "privacy", "index.html"), join(out, "privacy", "index.html"));
     copyFileSync(join(publicDir, "studio", "index.html"), join(out, "studio", "index.html"));
     copyFileSync(join(publicDir, "studio", "studio.css"), join(out, "studio", "studio.css"));
     const toyPackResult = buildHostedToyPack({ toy: effectiveToy, toyPackDir: toyPack, out });
 
     const mediaBundle = media ? bundleDeployMedia(media, out) : null;
+    let packsHtml = readFileSync(join(publicDir, "packs", "index.html"), "utf-8");
+    const extWalkthrough = mediaBundle?.extensionWalkthroughMedia ?? null;
+    if (extWalkthrough) {
+      packsHtml = replaceOnce(
+        packsHtml,
+        "<!-- TABLETOPCV_EXTENSION_WALKTHROUGH_MEDIA -->",
+        `<div class="path-video-wrap"><div class="tcv-video-shell"><video class="path-video" controls playsinline preload="metadata" width="1280" height="720"${extWalkthrough.poster ? ` poster="${escapeAttr(extWalkthrough.poster)}"` : ""} src="${escapeAttr(extWalkthrough.src)}"></video><button type="button" class="tcv-video-play" aria-label="Play Chrome extension walkthrough video"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg></button></div><p class="path-video-cap">Walkthrough: build a pack, host 3 files, and share with Chrome viewers.</p></div>`,
+        "packs/index.html",
+      );
+    } else {
+      packsHtml = replaceOnce(packsHtml, "            <!-- TABLETOPCV_EXTENSION_WALKTHROUGH_MEDIA -->\n", "", "packs/index.html");
+    }
+    writeFileSync(join(out, "packs", "index.html"), packsHtml, "utf-8");
     const docsResult = await buildDocs({
       docsRoot,
       version: toolkitConfig.version ?? "0.24.0",
       outDir: out,
       repoUrl,
-      walkthroughMedia: mediaBundle?.walkthroughMedia ?? null,
     });
 
     let indexHtml = readFileSync(join(publicDir, "index.html"), "utf-8");
+    const bridgeDeskFallback = `<pre class="run-bridge-cmd" tabindex="0"><code>tabletopcv bridge \\
+  --weights ./weights \\
+  --pack ./packs/my-game \\
+  --camera 0 --fps 2.0</code></pre>`;
     if (mediaBundle) {
-      const { defaultGame, defaultCard, walkthroughMedia } = mediaBundle;
+      const { defaultGame, defaultCard, bridgeDeskPreview } = mediaBundle;
       indexHtml = replaceOnce(
         indexHtml,
         "<!-- TABLETOPCV_MEDIA_META -->",
@@ -776,17 +823,17 @@ export async function buildSite({
       );
       indexHtml = replaceOnce(
         indexHtml,
-        "<!-- TABLETOPCV_WALKTHROUGH_MEDIA -->",
-        walkthroughMedia
-          ? `<div class="path-video-wrap"><div class="tcv-video-shell"><video class="path-video" controls playsinline preload="metadata" width="1280" height="720"${walkthroughMedia.poster ? ` poster="${escapeAttr(walkthroughMedia.poster)}"` : ""} src="${escapeAttr(walkthroughMedia.src)}"></video><button type="button" class="tcv-video-play" aria-label="Play 0:33 walkthrough video"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg></button></div><p class="path-video-cap">0:33 walkthrough: from card list &amp; match clip to live hovers.</p></div>`
-          : "",
+        "<!-- TABLETOPCV_BRIDGE_PREVIEW -->",
+        bridgeDeskPreview
+          ? `<figure class="run-capture"><img src="${escapeAttr(bridgeDeskPreview)}" width="1280" height="720" loading="lazy" decoding="async" alt="TabletopCV Broadcast Desk showing a 16:9 live digital table view, locked and tapped cards, and an on-air spotlight card"></figure>`
+          : bridgeDeskFallback,
         "index.html",
       );
     } else {
       indexHtml = replaceOnce(indexHtml, "  <!-- TABLETOPCV_MEDIA_META -->\n", "", "index.html");
       indexHtml = replaceOnce(indexHtml, "                <!-- TABLETOPCV_HERO_STILL -->\n", "", "index.html");
       indexHtml = replaceOnce(indexHtml, "                <!-- TABLETOPCV_HERO_THUMB -->\n", "", "index.html");
-      indexHtml = replaceOnce(indexHtml, "                  <!-- TABLETOPCV_WALKTHROUGH_MEDIA -->\n", "", "index.html");
+      indexHtml = replaceOnce(indexHtml, "          <!-- TABLETOPCV_BRIDGE_PREVIEW -->", `          ${bridgeDeskFallback}`, "index.html");
     }
     writeFileSync(join(out, "index.html"), indexHtml, "utf-8");
     writeFileSync(join(out, "favicon.svg"), FAVICON_SVG, "utf-8");
@@ -896,7 +943,7 @@ export async function buildSite({
     inspectHtml = replaceOnce(
       inspectHtml,
       '<script type="module" src="inspect.js"></script>',
-      '<script type="module" src="/theme-toggle.js"></script>\n<script type="module" src="inspect.js"></script>',
+      `${adaptiveInspectFooter(repoUrl, toolkitConfig.version ?? "0.24.0")}\n<script type="module" src="/theme-toggle.js"></script>\n<script type="module" src="inspect.js"></script>`,
       "inspect/index.html",
     );
     writeFileSync(join(out, "inspect", "index.html"), inspectHtml, "utf-8");

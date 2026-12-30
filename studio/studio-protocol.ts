@@ -141,6 +141,13 @@ export type MainToWorkerMessage =
       readonly buildToken: number;
     }
   | {
+      readonly type: "buildHostedZip";
+      readonly requestId: number;
+      readonly baseUrl: string;
+      readonly artUrlTemplate?: string;
+      readonly artAttribution?: string;
+    }
+  | {
       readonly type: "release";
     };
 
@@ -252,5 +259,17 @@ export type WorkerToMainMessage =
       readonly type: "buildPackError";
       readonly requestId: number;
       readonly buildToken: number;
+      readonly message: string;
+    }
+  | {
+      readonly type: "hostedZipDone";
+      readonly requestId: number;
+      readonly packId: string;
+      readonly manifestUrl: string;
+      readonly zipBytes: ArrayBuffer;
+    }
+  | {
+      readonly type: "hostedZipError";
+      readonly requestId: number;
       readonly message: string;
     };

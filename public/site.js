@@ -976,7 +976,7 @@ function initPackDirectory() {
 
       if (status instanceof HTMLElement) {
         status.textContent = copied
-          ? `Copied ${entry.name} pack URL. Paste it into any TabletopCV-compatible tool or local server.`
+          ? `Copied ${entry.name} pack URL. Open Pack Manager in Chrome and paste it, or pass it to tabletopcv serve.`
           : `Pack URL: ${entry.url}`;
         status.dataset.tone = copied ? "info" : "warn";
         status.hidden = false;

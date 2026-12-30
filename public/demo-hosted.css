@@ -204,6 +204,10 @@ body.tcv-demo-page .tcv-header .tcv-header-inner {
   padding-inline: 0;
 }
 
+body.inspector-body {
+  padding-block-end: 0;
+}
+
 body.inspector-body .tcv-header {
   margin: calc(var(--space-3, 12px) * -1) calc(var(--space-4, 16px) * -1) var(--space-4, 16px);
 }
@@ -212,6 +216,63 @@ body.inspector-body .tcv-header .tcv-header-inner {
   width: 100%;
   max-width: none;
   padding-inline: var(--space-4, 16px);
+}
+
+body.inspector-body .site-footer {
+  margin: 40px calc(var(--space-4, 16px) * -1) 0;
+  padding: 36px var(--space-4, 16px) 48px;
+  background: var(--demo-surface-2);
+  border-top: 1px solid var(--demo-rule);
+}
+
+body.inspector-body .site-footer .footer-row {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+body.inspector-body .site-footer .footer-map {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.875rem;
+}
+
+body.inspector-body .site-footer .footer-map p {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 20px;
+}
+
+body.inspector-body .site-footer .footer-map b {
+  min-width: 72px;
+  color: var(--demo-muted);
+  font-family: var(--mono);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+body.inspector-body .site-footer .footer-map a {
+  color: var(--demo-fg-2);
+  text-decoration: none;
+}
+
+body.inspector-body .site-footer .footer-map a:hover,
+body.inspector-body .site-footer .footer-map a[aria-current="page"] {
+  color: var(--demo-fg);
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+
+body.inspector-body .site-footer .footer-note {
+  margin: 0;
+  color: var(--demo-muted);
+  font-size: 0.8125rem;
+  line-height: 1.5;
 }
 
 /* Keep camera stage dark with bright stage inks even in light mode (matching homepage hero stage) */
