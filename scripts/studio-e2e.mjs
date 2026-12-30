@@ -460,6 +460,32 @@ async function run() {
     const workerHttp = await fetch(`${origin}/studio/studio-worker.js`);
     assert(workerHttp.status === 200, `/studio/studio-worker.js returned HTTP ${workerHttp.status}`);
 
+    // Verify cross-origin OPTIONS + Range CORS headers on /packs/toy/spatial.bin.
+    const packPreflight = await fetch(`${origin}/packs/toy/spatial.bin`, {
+      method: "OPTIONS",
+      headers: {
+        Origin: "https://example.org",
+        "Access-Control-Request-Method": "GET",
+        "Access-Control-Request-Headers": "range",
+      },
+    });
+    assert(packPreflight.status === 204, `/packs/toy/spatial.bin OPTIONS returned HTTP ${packPreflight.status}`);
+    const allowHeaders = (packPreflight.headers.get("access-control-allow-headers") ?? "").toLowerCase();
+    assert(allowHeaders.includes("range"), `OPTIONS missing Range in Access-Control-Allow-Headers: ${allowHeaders}`);
+    const optExpose = (packPreflight.headers.get("access-control-expose-headers") ?? "").toLowerCase();
+    for (const h of ["content-range", "content-length", "accept-ranges"]) {
+      assert(optExpose.includes(h), `OPTIONS missing ${h} in Access-Control-Expose-Headers: ${optExpose}`);
+    }
+    const packGet = await fetch(`${origin}/packs/toy/spatial.bin`, {
+      method: "GET",
+      headers: { Origin: "https://example.org", Range: "bytes=0-63" },
+    });
+    const getExpose = (packGet.headers.get("access-control-expose-headers") ?? "").toLowerCase();
+    await packGet.body?.cancel();
+    for (const h of ["content-range", "content-length", "accept-ranges"]) {
+      assert(getExpose.includes(h), `GET missing ${h} in Access-Control-Expose-Headers: ${getExpose}`);
+    }
+
     const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
     const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
 
@@ -503,6 +529,7 @@ async function run() {
     });
 
     cdp.on("Fetch.requestPaused", async (params, sid) => {
+      if (sid !== sessionId) return;
       const targetUrl = params.request?.url ?? "";
       const redirectTo = mockRedirectTarget(targetUrl, origin, Boolean(weights), Boolean(mockPack));
       if (redirectTo) {
@@ -1180,6 +1207,190 @@ async function run() {
 
       await cdp.send("Target.closeTarget", { targetId: regTargetId }).catch(() => undefined);
       regressionVerified = true;
+    }
+
+    // Verify real-worker mid-load game switch cancellation does not throw or leave stale errors.
+    {
+      const { targetId: rwTargetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
+      const { sessionId: rwSid } = await cdp.send("Target.attachToTarget", { targetId: rwTargetId, flatten: true });
+      const rwEval = async (expression, awaitPromise = true) => {
+        const res = await cdp.send("Runtime.evaluate", { expression, awaitPromise, returnByValue: true }, rwSid);
+        if (res.exceptionDetails) {
+          throw new Error(`Real-worker cancel eval error: ${res.exceptionDetails.exception?.description ?? res.exceptionDetails.text}`);
+        }
+        return res.result?.value;
+      };
+      const rwPaused = [];
+      const onRwPaused = async (params, sid) => {
+        if (sid !== rwSid) return;
+        const url = params.request?.url ?? "";
+        if (url.includes("riftbound-pack.json") || url.includes("recognizer.onnx") || url.includes("detector.onnx")) {
+          rwPaused.push(params.requestId);
+          return;
+        }
+        await cdp.send("Fetch.continueRequest", { requestId: params.requestId }, sid).catch(() => undefined);
+      };
+      await cdp.send("Page.enable", {}, rwSid);
+      await cdp.send("Fetch.enable", { patterns: [{ urlPattern: `${HF_MOCK_PREFIX}*`, requestStage: "Request" }] }, rwSid);
+      cdp.on("Fetch.requestPaused", onRwPaused);
+      await cdp.send("Page.navigate", { url: `${origin}/studio/` }, rwSid);
+      await waitFor(() => rwEval(`document.readyState === "complete" && Boolean(document.getElementById("media-input"))`), "real-worker cancel tab initialized", 8_000);
+      await rwEval(`(() => {
+        const dt = new DataTransfer();
+        const canvas = document.createElement("canvas");
+        canvas.width = 4; canvas.height = 4;
+        return new Promise((resolve) => canvas.toBlob((blob) => {
+          dt.items.add(new File([blob], "probe.png", { type: "image/png" }));
+          const inp = document.getElementById("media-input");
+          inp.files = dt.files;
+          inp.dispatchEvent(new Event("change", { bubbles: true }));
+          resolve();
+        }, "image/png"));
+      })()`);
+      await waitFor(() => rwEval(`!document.getElementById("stage-loading").hidden`), "real-worker loading overlay shown", 8_000);
+      await rwEval(`(() => {
+        const sel = document.getElementById("analyze-game");
+        sel.value = "pokemon";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+        document.getElementById("btn-loading-cancel").click();
+      })()`);
+      await new Promise((r) => setTimeout(r, 200));
+      for (const reqId of rwPaused.splice(0)) {
+        await cdp.send("Fetch.failRequest", { requestId: reqId, errorReason: "Aborted" }, rwSid).catch(() => undefined);
+      }
+      await new Promise((r) => setTimeout(r, 200));
+      const rwState = await rwEval(`({ loadingHidden: document.getElementById("stage-loading").hidden, game: document.getElementById("analyze-game").value })`);
+      assert(rwState.loadingHidden === true, "Real-worker cancel must hide loading overlay");
+      assert(rwState.game === "pokemon", `Expected game=pokemon after cancel switch, got ${rwState.game}`);
+      await cdp.send("Target.closeTarget", { targetId: rwTargetId }).catch(() => undefined);
+    }
+
+    // Verify built-pack UI clears cleanly on worker crash and webcam keeps preview alive on model error.
+    {
+      const { targetId: builtTargetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
+      const { sessionId: builtSid } = await cdp.send("Target.attachToTarget", { targetId: builtTargetId, flatten: true });
+      const bEval = async (expression, awaitPromise = true) => {
+        const res = await cdp.send("Runtime.evaluate", { expression, awaitPromise, returnByValue: true }, builtSid);
+        if (res.exceptionDetails) {
+          throw new Error(`Built-pack crash eval error: ${res.exceptionDetails.exception?.description ?? res.exceptionDetails.text}`);
+        }
+        return res.result?.value;
+      };
+      await cdp.send("Page.enable", {}, builtSid);
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `
+          window.__crashWorkers = [];
+          window.Worker = class {
+            constructor() { this.l = {}; window.__crashWorkers.push(this); }
+            addEventListener(t, f) { (this.l[t] ||= []).push(f); }
+            postMessage(m) {
+              if (m.type === "buildPackStart") {
+                setTimeout(() => {
+                  for (const f of this.l.message || []) f({ data: {
+                    type: "buildPackDone",
+                    requestId: m.requestId,
+                    buildToken: m.buildToken,
+                    packId: "demo",
+                    displayName: "Demo",
+                    cardCount: 1,
+                    bankSize: 16,
+                    sha256: "abcdef0123456789",
+                    metadata: { key: "built", label: "Demo", cardCount: 1, ep: "wasm", artTemplate: null, namesEntries: [], externalIdsEntries: [] },
+                    zipBytes: new ArrayBuffer(8),
+                  } });
+                }, 15);
+              }
+            }
+            terminate() {}
+            crash() { for (const f of this.l.error || []) f({ message: "simulated worker restart" }); }
+          };
+        `,
+      }, builtSid);
+      await cdp.send("Page.navigate", { url: `${origin}/studio/#build` }, builtSid);
+      await waitFor(() => bEval(`document.readyState === "complete" && Boolean(document.getElementById("card-files-input"))`), "build tab initialized", 8_000);
+      await bEval(`(() => {
+        const dt = new DataTransfer();
+        dt.items.add(new File([new Uint8Array([1, 2, 3])], "card_1.png", { type: "image/png" }));
+        const inp = document.getElementById("card-files-input");
+        inp.files = dt.files;
+        inp.dispatchEvent(new Event("change", { bubbles: true }));
+        document.getElementById("btn-build-pack").click();
+      })()`);
+      await waitFor(() => bEval(`!document.getElementById("build-receipt").hidden && !document.getElementById("opt-built-pack").hidden`), "build receipt shown", 5_000);
+      const afterCrash = await bEval(`(() => {
+        window.__crashWorkers[0].crash();
+        return {
+          receiptHidden: document.getElementById("build-receipt").hidden,
+          optHidden: document.getElementById("opt-built-pack").hidden,
+          testDisabled: document.getElementById("btn-test-analyze").disabled,
+          hostedDisabled: document.getElementById("btn-download-hosted-zip").disabled,
+          errText: document.getElementById("build-error").textContent || "",
+        };
+      })()`);
+      assert(afterCrash.receiptHidden === true, "Worker crash must hide stale build receipt");
+      assert(afterCrash.optHidden === true, "Worker crash must hide stale built-pack option");
+      assert(afterCrash.testDisabled === true, "Worker crash must disable Test in Studio button");
+      assert(afterCrash.hostedDisabled === true, "Worker crash must disable hosted zip button");
+      assert(afterCrash.errText.includes("restarted"), `Expected worker restart notice, got: ${afterCrash.errText}`);
+      await cdp.send("Target.closeTarget", { targetId: builtTargetId }).catch(() => undefined);
+
+      const { targetId: camTargetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
+      const { sessionId: camSid } = await cdp.send("Target.attachToTarget", { targetId: camTargetId, flatten: true });
+      const cEval = async (expression, awaitPromise = true) => {
+        const res = await cdp.send("Runtime.evaluate", { expression, awaitPromise, returnByValue: true }, camSid);
+        if (res.exceptionDetails) {
+          throw new Error(`Webcam error separation eval error: ${res.exceptionDetails.exception?.description ?? res.exceptionDetails.text}`);
+        }
+        return res.result?.value;
+      };
+      await cdp.send("Page.enable", {}, camSid);
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `
+          window.__camTrackStopped = false;
+          window.__camMsgs = [];
+          Object.defineProperty(HTMLMediaElement.prototype, "srcObject", {
+            configurable: true,
+            get() { return this.__fakeSrc || null; },
+            set(v) { this.__fakeSrc = v; },
+          });
+          Object.defineProperty(navigator, "mediaDevices", {
+            configurable: true,
+            value: { getUserMedia: async () => ({ getTracks: () => [{ stop: () => { window.__camTrackStopped = true; } }] }) },
+          });
+          HTMLVideoElement.prototype.play = function() {
+            Object.defineProperty(this, "videoWidth", { value: 640, configurable: true });
+            Object.defineProperty(this, "videoHeight", { value: 360, configurable: true });
+            this.dispatchEvent(new Event("play"));
+            return Promise.resolve();
+          };
+          window.Worker = class {
+            constructor() { this.l = {}; }
+            addEventListener(t, f) { (this.l[t] ||= []).push(f); }
+            postMessage(m) {
+              window.__camMsgs.push(m.type);
+              if (m.type === "ensureEngine") {
+                setTimeout(() => {
+                  for (const f of this.l.message || []) f({ data: { type: "error", requestId: m.requestId, sessionToken: m.sessionToken, message: "Model download 503" } });
+                }, 40);
+              }
+            }
+            terminate() {}
+          };
+        `,
+      }, camSid);
+      await cdp.send("Page.navigate", { url: `${origin}/studio/` }, camSid);
+      await waitFor(() => cEval(`document.readyState === "complete" && Boolean(document.getElementById("btn-webcam-start"))`), "webcam tab initialized", 8_000);
+      await cEval(`document.getElementById("btn-webcam-start").click()`);
+      await waitFor(() => cEval(`!document.getElementById("analyze-error").hidden`), "webcam model error surfaced", 5_000);
+      const camState = await cEval(`({
+        err: document.getElementById("analyze-error").textContent || "",
+        stopped: window.__camTrackStopped,
+        msgs: window.__camMsgs,
+      })`);
+      assert(camState.err.includes("Model download 503"), `Expected real model error, got: ${camState.err}`);
+      assert(camState.stopped === false, "Model load failure must NOT kill active webcam stream");
+      assert(!camState.msgs.includes("pushFrame"), `pushFrame must wait for engine ready, saw: ${JSON.stringify(camState.msgs)}`);
+      await cdp.send("Target.closeTarget", { targetId: camTargetId }).catch(() => undefined);
     }
 
     const domCspViolations = await evalJs(`window.__e2eCspViolations || []`);

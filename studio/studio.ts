@@ -6,7 +6,6 @@
 import {
   analysisSize,
   type CardAppearance,
-  externalIdsError,
   type PackArtTemplate,
   type Point,
   type Quad,
@@ -15,6 +14,8 @@ import {
 import { PACK_LIMITS } from "@tabletopcv/core/internal";
 import {
   adaptiveLoopDelayMs,
+  applyCsvCatalogToCards,
+  applyJsonCatalogToCards,
   csvCell,
   cursorForStageHit,
   deriveCardFromFilename,
@@ -24,10 +25,12 @@ import {
   formatShortTime,
   formatTimestamp,
   formatYoutubeTimestamps,
+  type GenericCatalogCard,
   groupDecklistEntries,
   groupTimelineEntries,
   hitTestStageBoxes,
   LIVE_ANALYSIS_WIDTH,
+  parseCsvRows,
   parseDecklistBoostLines,
   parseSampleReplay,
   reconcileSelectedBoxIndex,
@@ -361,10 +364,14 @@ let mediaObjectUrl: string | null = null;
 let activeMediaFilename = "";
 let webcamStream: MediaStream | null = null;
 let webcamStartToken = 0;
+let webcamEngineReady = false;
 let webcamPaused = false;
 let webcamMirrored = false;
+let userInteracted = false;
 let loopTimer: number | null = null;
 let loopGeneration = 0;
+let consecutiveLoopFailures = 0;
+const MAX_CONSECUTIVE_LOOP_FAILURES = 3;
 let analyzeInFlight = false;
 let lastWebcamStartMs = 0;
 let scrubberDragging = false;
@@ -862,9 +869,12 @@ function terminateWorker(): void {
 
 function handleWorkerFailure(worker: Worker, message: string): void {
   if (studioWorker !== worker) return;
+  const hadBuiltPack = hasBuiltPack;
   studioWorker = null;
   activeEngineMeta = null;
+  webcamEngineReady = false;
   buildFiles = [];
+  activeHostedRequestId = null;
   stopLoop();
   hideStageLoading();
   rejectPendingRequests(new Error(message));
@@ -873,13 +883,37 @@ function handleWorkerFailure(worker: Worker, message: string): void {
   } catch {
     // Already terminated.
   }
+
+  // Clear in-memory pack UI whenever the worker dies so no button calls an empty replacement worker.
+  if (hadBuiltPack || !optBuiltPack.hidden || !buildReceipt.hidden) {
+    hasBuiltPack = false;
+    optBuiltPack.hidden = true;
+    optBuiltPack.textContent = "Built pack (in memory)";
+    if (gameSelect.value === "built") {
+      gameSelect.value = "riftbound";
+      lastRealGameValue = "riftbound";
+    }
+    buildReceipt.hidden = true;
+    resetHostedPackUi(true, false);
+    btnTestAnalyze.disabled = true;
+    btnDownloadHostedZip.disabled = true;
+  }
+
   if (buildingPack) {
     buildingPack = false;
     btnBuildCancel.hidden = true;
     syncBuildButtonLabel();
     showError(buildError, message);
     buildProgressText.textContent = "Build failed.";
-  } else if (mediaMode !== "none") {
+  } else if (hadBuiltPack) {
+    showError(
+      buildError,
+      "The background worker restarted and cleared the in-memory pack. Rebuild the pack to test or share it online.",
+    );
+    buildProgressText.textContent = "Worker restarted. Rebuild the pack to continue.";
+  }
+
+  if (mediaMode !== "none") {
     setStageChip("error", "Recognizer stopped");
     showError(analyzeError, message);
   }
@@ -967,6 +1001,8 @@ function handleWorkerMessage(msg: WorkerToMainMessage): void {
       receiptCardCount.textContent = String(msg.cardCount);
       receiptBankSize.textContent = formatBytes(msg.bankSize);
       receiptSha.textContent = msg.sha256.slice(0, 12);
+      btnTestAnalyze.disabled = false;
+      btnDownloadHostedZip.disabled = false;
       buildReceipt.hidden = false;
       buildProgressText.textContent = `Done: ${msg.cardCount} cards verified locally.`;
       if (gameSelect.value === "built") applyEngineMetadata(msg.metadata);
@@ -997,6 +1033,7 @@ function handleWorkerMessage(msg: WorkerToMainMessage): void {
   }
 
   if (msg.type === "hostedZipDone" || msg.type === "hostedZipError") {
+    if (activeHostedRequestId === msg.requestId) activeHostedRequestId = null;
     const pendingHost = pendingRequests.get(msg.requestId);
     if (!pendingHost) return;
     pendingRequests.delete(msg.requestId);
@@ -1112,8 +1149,14 @@ function setStudioView(
   }
 }
 
-btnOpenBuild.addEventListener("click", () => setStudioView("build"));
-btnBuildFromPack.addEventListener("click", () => setStudioView("build"));
+btnOpenBuild.addEventListener("click", () => {
+  userInteracted = true;
+  setStudioView("build");
+});
+btnBuildFromPack.addEventListener("click", () => {
+  userInteracted = true;
+  setStudioView("build");
+});
 btnBackAnalyze.addEventListener("click", () => setStudioView("analyze"));
 
 window.addEventListener("hashchange", () => {
@@ -1166,13 +1209,14 @@ async function ensureActiveEngine(
   setStageChip("busy", "Loading recognizer...");
 
   try {
+    const sentBoostLines = [...boostRawLines];
     const reply = await sendWorkerRequest<WorkerToMainMessage>(
       {
         type: "ensureEngine",
         requestId: nextRequestId++,
         sessionToken: token,
         target,
-        boostLines: boostRawLines,
+        boostLines: sentBoostLines,
       },
       [],
       (message, loadedBytes, totalBytes) => {
@@ -1182,7 +1226,10 @@ async function ensureActiveEngine(
     if (!isCurrent() || reply.type === "stale") return null;
     if (reply.type !== "engineReady") return null;
     const meta = applyEngineMetadata(reply.metadata);
-    if (boostRawLines.length > 0 && reply.boost.totalLines === 0) {
+    const boostChanged =
+      sentBoostLines.length !== boostRawLines.length ||
+      sentBoostLines.some((line, idx) => line !== boostRawLines[idx]);
+    if (boostChanged) {
       previewLocalBoost();
       void sendWorkerRequest<WorkerToMainMessage>({
         type: "setBoost",
@@ -1228,6 +1275,7 @@ btnLoadingCancel.addEventListener("click", () => {
 // ---- Game & Source Switching -------------------------------------------------
 
 gameSelect.addEventListener("change", () => {
+  userInteracted = true;
   engineLoadToken += 1;
   const token = engineLoadToken;
   const choice = gameSelect.value;
@@ -1308,6 +1356,7 @@ btnSrcSample.addEventListener("click", () => {
   if (gameSelect.value === OPEN_LOCAL_FOLDER_VALUE) return;
   const sample = sampleForCurrentGame();
   if (!sample) return;
+  userInteracted = true;
   sourceMode = "sample";
   syncSourceControls();
   void openBestSampleForGame(sample.id);
@@ -1315,6 +1364,7 @@ btnSrcSample.addEventListener("click", () => {
 
 btnSrcUpload.addEventListener("click", () => {
   if (gameSelect.value === OPEN_LOCAL_FOLDER_VALUE) return;
+  userInteracted = true;
   sourceMode = "upload";
   stopMedia();
   syncSourceControls();
@@ -1323,6 +1373,7 @@ btnSrcUpload.addEventListener("click", () => {
 
 btnSrcWebcam.addEventListener("click", () => {
   if (gameSelect.value === OPEN_LOCAL_FOLDER_VALUE) return;
+  userInteracted = true;
   sourceMode = "webcam";
   stopMedia();
   syncSourceControls();
@@ -1330,6 +1381,7 @@ btnSrcWebcam.addEventListener("click", () => {
 });
 
 btnWebcamFromDrop.addEventListener("click", () => {
+  userInteracted = true;
   sourceMode = "webcam";
   syncSourceControls();
   void startWebcam();
@@ -1337,6 +1389,7 @@ btnWebcamFromDrop.addEventListener("click", () => {
 
 btnTryRiftboundFallback.addEventListener("click", () => {
   if (!activeSampleGames.has("riftbound")) return;
+  userInteracted = true;
   gameSelect.value = "riftbound";
   lastRealGameValue = "riftbound";
   sourceMode = "sample";
@@ -1350,6 +1403,7 @@ localPackInput.addEventListener("change", () => {
   const files = Array.from(localPackInput.files ?? []);
   localPackInput.value = "";
   if (files.length === 0) return;
+  userInteracted = true;
   const startToken = engineLoadToken;
   showError(analyzeError, null);
   try {
@@ -2343,7 +2397,7 @@ function scheduleNextFrame(delayMs: number, expectedGen: number): void {
 function startVideoLoop(): void {
   stopLoop();
   if (mediaMode !== "video" && mediaMode !== "webcam") return;
-  if (mediaMode === "webcam" && webcamPaused) return;
+  if (mediaMode === "webcam" && (webcamPaused || !webcamEngineReady)) return;
   if (mediaMode === "video" && (analyzeVideo.paused || analyzeVideo.ended)) return;
   scheduleNextFrame(0, loopGeneration);
 }
@@ -2351,15 +2405,29 @@ function startVideoLoop(): void {
 async function runVideoLoopTick(expectedGen: number): Promise<void> {
   if (expectedGen !== loopGeneration) return;
   if (mediaMode !== "video" && mediaMode !== "webcam") return;
-  if (mediaMode === "webcam" && webcamPaused) return;
+  if (mediaMode === "webcam" && (webcamPaused || !webcamEngineReady)) return;
   if (mediaMode === "video" && (analyzeVideo.paused || analyzeVideo.ended)) return;
   if (analyzeInFlight) {
     scheduleNextFrame(adaptiveLoopDelayMs(0), expectedGen);
     return;
   }
   const startedAt = performance.now();
-  await analyzeVideoStep(expectedGen);
+  const ok = await analyzeVideoStep(expectedGen);
   if (expectedGen !== loopGeneration) return;
+  if (!ok) {
+    consecutiveLoopFailures += 1;
+    if (consecutiveLoopFailures >= MAX_CONSECUTIVE_LOOP_FAILURES) {
+      stopLoop();
+      setStageChip("error", "Recognition paused");
+      showError(
+        analyzeError,
+        `Stopped live recognition after ${MAX_CONSECUTIVE_LOOP_FAILURES} consecutive failed frames. Press Play or switch source to retry.`,
+      );
+      return;
+    }
+  } else {
+    consecutiveLoopFailures = 0;
+  }
   const elapsedMs = performance.now() - startedAt;
   scheduleNextFrame(adaptiveLoopDelayMs(elapsedMs), expectedGen);
 }
@@ -2455,6 +2523,8 @@ analyzeVideo.addEventListener("seeked", () => {
 analyzeVideo.addEventListener("play", () => {
   syncPlayPauseButton();
   if (mediaMode !== "video" && mediaMode !== "webcam") return;
+  if (mediaMode === "webcam" && !webcamEngineReady) return;
+  consecutiveLoopFailures = 0;
   if (seekHighlight) {
     seekHighlight = null;
     if (lastStageFrameSize) drawStageBoxes(lastStageBoxes, lastStageFrameSize.width, lastStageFrameSize.height);
@@ -2475,6 +2545,8 @@ analyzeVideo.addEventListener("ended", () => {
 function stopMedia(): void {
   engineLoadToken += 1;
   webcamStartToken += 1;
+  webcamEngineReady = false;
+  consecutiveLoopFailures = 0;
   stopLoop();
   hideStageLoading();
   cancelPendingPointer();
@@ -2947,11 +3019,11 @@ async function analyzeCurrentImage(restoreSampleOnCancel: RemoteGameKey | null =
 async function analyzeVideoStep(
   expectedGen: number,
   opts?: { allowPaused?: boolean },
-): Promise<void> {
-  if (analyzeInFlight || (mediaMode !== "video" && mediaMode !== "webcam")) return;
-  if (mediaMode === "webcam" && webcamPaused) return;
-  if (mediaMode === "video" && !opts?.allowPaused && (analyzeVideo.paused || analyzeVideo.ended)) return;
-  if (!(analyzeVideo.videoWidth > 0 && analyzeVideo.videoHeight > 0)) return;
+): Promise<boolean> {
+  if (analyzeInFlight || (mediaMode !== "video" && mediaMode !== "webcam")) return true;
+  if (mediaMode === "webcam" && (webcamPaused || !webcamEngineReady)) return true;
+  if (mediaMode === "video" && !opts?.allowPaused && (analyzeVideo.paused || analyzeVideo.ended)) return true;
+  if (!(analyzeVideo.videoWidth > 0 && analyzeVideo.videoHeight > 0)) return true;
 
   const token = engineLoadToken;
   const choice = gameSelect.value;
@@ -2961,7 +3033,7 @@ async function analyzeVideoStep(
   try {
     const size = analysisSize(analyzeVideo.videoWidth, analyzeVideo.videoHeight, LIVE_ANALYSIS_WIDTH);
     const frame = captureSourceFrame(analyzeVideo, size);
-    if (!frame) return;
+    if (!frame) return true;
     const tSec =
       mediaMode === "webcam"
         ? (performance.now() - lastWebcamStartMs) / 1000
@@ -2991,9 +3063,9 @@ async function analyzeVideoStep(
       gameSelect.value !== choice ||
       mediaMode !== modeAtStart
     ) {
-      return;
+      return true;
     }
-    if (reply.type === "stale" || reply.type !== "frameResult") return;
+    if (reply.type === "stale" || reply.type !== "frameResult") return true;
 
     if (reply.metadata) applyEngineMetadata(reply.metadata);
     else updateEngineSummary(reply.summary);
@@ -3030,10 +3102,12 @@ async function analyzeVideoStep(
       }
     }
     renderTimeline(reply.appearances);
+    return true;
   } catch (err) {
-    if (token !== engineLoadToken || gameSelect.value !== choice || mediaMode !== modeAtStart) return;
+    if (token !== engineLoadToken || gameSelect.value !== choice || mediaMode !== modeAtStart) return true;
     setStageChip("error", "Frame analysis interrupted");
     showError(analyzeError, err instanceof Error ? err.message : String(err));
+    return false;
   } finally {
     analyzeInFlight = false;
   }
@@ -3076,6 +3150,7 @@ function safeMediaMime(file: File): { kind: "video" | "image"; mime: string } | 
 }
 
 function openMediaFile(file: File): void {
+  userInteracted = true;
   showError(analyzeError, null);
   if (gameSelect.value === OPEN_LOCAL_FOLDER_VALUE) {
     gameSelect.value = lastRealGameValue;
@@ -3116,6 +3191,14 @@ function openMediaFile(file: File): void {
     btnAnalyzeClear.hidden = false;
     btnAnalyzeClear.textContent = "Remove file";
 
+    analyzeVideo.onerror = () => {
+      if (token !== engineLoadToken || mediaMode !== "video") return;
+      engineLoadToken += 1;
+      stopLoop();
+      hideStageLoading();
+      setStageChip("error", "Video unreadable");
+      showError(analyzeError, "Could not decode that video file. Try an MP4 (H.264) or WebM clip.");
+    };
     analyzeVideo.src = mediaObjectUrl;
     analyzeVideo.controls = false;
     analyzeVideo.muted = true;
@@ -3170,6 +3253,7 @@ function openMediaFile(file: File): void {
 }
 
 async function startWebcam(): Promise<void> {
+  userInteracted = true;
   showError(analyzeError, null);
   if (gameSelect.value === OPEN_LOCAL_FOLDER_VALUE) {
     gameSelect.value = lastRealGameValue;
@@ -3194,6 +3278,7 @@ async function startWebcam(): Promise<void> {
     }
     webcamStream = stream;
     mediaMode = "webcam";
+    webcamEngineReady = false;
     webcamPaused = false;
     webcamMirrored = false;
     lastWebcamStartMs = performance.now();
@@ -3222,11 +3307,6 @@ async function startWebcam(): Promise<void> {
     stageCaptionText.textContent = "Live webcam · cards appear in Timeline and Decklist as you play";
     btnRunLive.hidden = true;
     btnAnalyzeClear.hidden = true;
-
-    const meta = await ensureActiveEngine("Live webcam recognition starts as soon as this finishes.");
-    if (!meta || startToken !== webcamStartToken || panelAnalyze.hidden) return;
-    updateLiveStageChip(meta.ep);
-    startVideoLoop();
   } catch (err) {
     if (startToken !== webcamStartToken) return;
     stopMedia();
@@ -3238,6 +3318,23 @@ async function startWebcam(): Promise<void> {
         ? "Camera permission was denied. Allow camera access in your browser settings or drop an image or video clip instead."
         : "Could not start the webcam. Check that a camera is connected and not in use by another app.",
     );
+    return;
+  }
+
+  // Model loading runs outside the camera try/catch so network or runtime errors keep the
+  // active camera preview controllable and surface the real error message.
+  try {
+    const meta = await ensureActiveEngine("Live webcam recognition starts as soon as this finishes.");
+    if (!meta || startToken !== webcamStartToken || panelAnalyze.hidden || mediaMode !== "webcam") return;
+    webcamEngineReady = true;
+    consecutiveLoopFailures = 0;
+    updateLiveStageChip(meta.ep);
+    if (!webcamPaused) startVideoLoop();
+  } catch (err) {
+    if (startToken !== webcamStartToken || panelAnalyze.hidden || mediaMode !== "webcam") return;
+    webcamEngineReady = false;
+    setStageChip("error", "Could not load models");
+    showError(analyzeError, err instanceof Error ? err.message : String(err));
   }
 }
 
@@ -3251,9 +3348,14 @@ btnWebcamPause.addEventListener("click", () => {
     analyzeVideo.pause();
     setStageChip("ready", "Webcam paused");
   } else {
+    consecutiveLoopFailures = 0;
     void analyzeVideo.play().catch(() => {});
-    updateLiveStageChip(activeEngineMeta?.ep ?? "webgpu");
-    startVideoLoop();
+    if (webcamEngineReady && activeEngineMeta) {
+      updateLiveStageChip(activeEngineMeta.ep);
+      startVideoLoop();
+    } else {
+      setStageChip("busy", "Loading recognizer...");
+    }
   }
 });
 
@@ -3538,44 +3640,6 @@ buildDrop.addEventListener("drop", (e) => {
   addImageFiles(Array.from(e.dataTransfer?.files ?? []));
 });
 
-function parseCsvRows(text: string): string[][] {
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let field = "";
-  let inQuotes = false;
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i]!;
-    if (inQuotes) {
-      if (ch === '"' && text[i + 1] === '"') {
-        field += '"';
-        i += 1;
-      } else if (ch === '"') {
-        inQuotes = false;
-      } else {
-        field += ch;
-      }
-    } else if (ch === '"') {
-      inQuotes = true;
-    } else if (ch === ",") {
-      row.push(field.trim());
-      field = "";
-    } else if (ch === "\n" || ch === "\r") {
-      if (ch === "\r" && text[i + 1] === "\n") i += 1;
-      row.push(field.trim());
-      field = "";
-      if (row.some((cell) => cell.length > 0)) rows.push(row);
-      row = [];
-    } else {
-      field += ch;
-    }
-  }
-  if (field.length > 0 || row.length > 0) {
-    row.push(field.trim());
-    if (row.some((cell) => cell.length > 0)) rows.push(row);
-  }
-  return rows;
-}
-
 csvMapInput.addEventListener("change", () => {
   void (async () => {
   const file = csvMapInput.files?.[0];
@@ -3583,65 +3647,7 @@ csvMapInput.addEventListener("change", () => {
   if (!file) return;
   try {
     const rows = parseCsvRows(await file.text());
-    if (rows.length < 2) throw new Error("CSV needs a header row and at least one card row.");
-    const headers = rows[0]!.map((h) => h.toLowerCase());
-    const idCol = headers.indexOf("id");
-    const nameCol = headers.indexOf("name");
-    const imgCol = headers.findIndex((h) => h === "image" || h === "filename" || h === "file");
-    if (idCol < 0 || nameCol < 0) throw new Error('CSV header must include "id" and "name" columns.');
-
-    const CANONICAL_EXT_HEADERS: Record<string, string> = {
-      scryfall_id: "scryfallId",
-      scryfallid: "scryfallId",
-      oracle_id: "oracleId",
-      oracleid: "oracleId",
-      tcgplayer_id: "tcgplayerId",
-      tcgplayerid: "tcgplayerId",
-      ygoprodeck_id: "ygoprodeckId",
-      ygoprodeckid: "ygoprodeckId",
-      decklog_id: "decklogId",
-      decklogid: "decklogId",
-    };
-
-    const byKey = new Map<string, { id: string; name: string; externalIds: Record<string, string> }>();
-    for (let r = 1; r < rows.length; r += 1) {
-      const cells = rows[r]!;
-      const id = cells[idCol] ?? "";
-      const name = cells[nameCol] ?? "";
-      if (!id || !name) continue;
-      const ext: Record<string, string> = {};
-      for (let c = 0; c < headers.length; c += 1) {
-        if (c === idCol || c === nameCol || c === imgCol) continue;
-        const val = (cells[c] ?? "").trim();
-        if (!val) continue;
-        const rawHeader = headers[c] ?? "";
-        const key = CANONICAL_EXT_HEADERS[rawHeader] ?? rawHeader.replace(/[^a-zA-Z0-9_.-]+/g, "");
-        if (!key) continue;
-        const candidate = { ...ext, [key]: val };
-        if (externalIdsError(candidate, `CSV row ${r + 1}`) === null) {
-          ext[key] = val;
-        }
-      }
-      const entry = { id, name, externalIds: ext };
-      byKey.set(id.toLowerCase(), entry);
-      if (imgCol >= 0 && cells[imgCol]) {
-        byKey.set((cells[imgCol]!.split(/[\\/]/).pop() ?? cells[imgCol]!).toLowerCase(), entry);
-      }
-    }
-
-    let matched = 0;
-    const usedIds = new Set<string>();
-    for (const q of queuedCards) {
-      const stem = q.filename.replace(/\.[^.]+$/, "");
-      const found = byKey.get(q.filename) ?? byKey.get(q.id.toLowerCase()) ?? byKey.get(stem);
-      if (found && !usedIds.has(found.id)) {
-        q.id = found.id;
-        q.name = found.name;
-        if (Object.keys(found.externalIds).length > 0) q.externalIds = found.externalIds;
-        matched += 1;
-      }
-      usedIds.add(q.id);
-    }
+    const matched = applyCsvCatalogToCards(queuedCards, rows);
     renderQueuedCards();
     mappingStatus.textContent = `CSV loaded: matched ${matched} of ${queuedCards.length} queued image${queuedCards.length === 1 ? "" : "s"}.`;
     mappingStatus.hidden = false;
@@ -3650,74 +3656,6 @@ csvMapInput.addEventListener("change", () => {
   }
   })();
 });
-
-interface GenericCatalogCard {
-  id?: string;
-  name?: string;
-  filename?: string;
-  image?: string;
-  file?: string;
-  set?: string;
-  number?: string;
-  collector_number?: string;
-  externalIds?: Record<string, unknown>;
-}
-
-function applyJsonCatalogCards(cards: readonly GenericCatalogCard[]): number {
-  const byExact = new Map<string, GenericCatalogCard>();
-  const byName = new Map<string, GenericCatalogCard>();
-  for (const c of cards) {
-    if (!c || typeof c.name !== "string" || !c.name.trim()) continue;
-    if (typeof c.id === "string" && c.id.trim()) {
-      byExact.set(c.id.trim().toLowerCase(), c);
-    }
-    const fileRef = c.filename ?? c.image ?? c.file;
-    if (typeof fileRef === "string" && fileRef.trim()) {
-      const base = (fileRef.split(/[\\/]/).pop() ?? fileRef).trim().toLowerCase();
-      byExact.set(base, c);
-      byExact.set(base.replace(/\.[^.]+$/, ""), c);
-    }
-    const cardNum = c.number ?? c.collector_number;
-    if (typeof c.set === "string" && c.set.trim() && typeof cardNum === "string" && cardNum.trim()) {
-      byExact.set(`${c.set.trim().toLowerCase()}-${cardNum.trim().toLowerCase()}`, c);
-      byExact.set(cardNum.trim().toLowerCase(), c);
-    }
-    byName.set(c.name.toLowerCase().replace(/[^a-z0-9]+/g, ""), c);
-  }
-  let matched = 0;
-  for (const q of queuedCards) {
-    const stem = q.filename.replace(/\.[^.]+$/, "");
-    const stemNorm = stem.toLowerCase().replace(/[^a-z0-9]+/g, "");
-    const numMatch = /(\d+[a-z]?)$/.exec(stem);
-    const hit =
-      byExact.get(q.filename.toLowerCase()) ??
-      byExact.get(q.id.toLowerCase()) ??
-      byExact.get(stem.toLowerCase()) ??
-      (numMatch ? byExact.get(numMatch[1]!.toLowerCase()) : undefined) ??
-      byName.get(stemNorm);
-    if (hit && typeof hit.name === "string" && hit.name.trim()) {
-      q.name = hit.name.trim();
-      const cardNum = hit.number ?? hit.collector_number;
-      if (typeof hit.set === "string" && hit.set.trim() && typeof cardNum === "string" && cardNum.trim()) {
-        q.id = `${hit.set.trim().toUpperCase()}-${cardNum.trim().toUpperCase()}`;
-      } else if (typeof hit.id === "string" && hit.id.trim()) {
-        q.id = hit.id.trim();
-      }
-      if (hit.externalIds && typeof hit.externalIds === "object" && !Array.isArray(hit.externalIds)) {
-        const ext: Record<string, string> = { ...(q.externalIds ?? {}) };
-        for (const [k, v] of Object.entries(hit.externalIds)) {
-          if (typeof v === "string" && v.trim()) ext[k] = v.trim();
-        }
-        if (Object.keys(ext).length > 0 && externalIdsError(ext, `card ${q.id}`) === null) {
-          q.externalIds = ext;
-        }
-      }
-      matched += 1;
-    }
-  }
-  renderQueuedCards();
-  return matched;
-}
 
 jsonMapInput.addEventListener("change", () => {
   void (async () => {
@@ -3736,7 +3674,8 @@ jsonMapInput.addEventListener("change", () => {
           ? raw.data
           : null;
     if (!list) throw new Error("Expected a JSON array [{ id, name }], { cards: [...] }, or { data: [...] }.");
-    const matched = applyJsonCatalogCards(list);
+    const matched = applyJsonCatalogToCards(queuedCards, list);
+    renderQueuedCards();
     mappingStatus.textContent = `JSON catalog loaded: matched ${matched} of ${queuedCards.length} queued image${queuedCards.length === 1 ? "" : "s"}.`;
     mappingStatus.hidden = false;
   } catch (err) {
@@ -3847,9 +3786,14 @@ function setHostUrlError(message: string | null): void {
 }
 
 let hostedExportToken = 0;
+let activeHostedRequestId: number | null = null;
 
 function cancelPendingHostedExport(): void {
   hostedExportToken += 1;
+  if (activeHostedRequestId !== null) {
+    pendingRequests.delete(activeHostedRequestId);
+    activeHostedRequestId = null;
+  }
   btnDownloadHostedZip.disabled = false;
 }
 
@@ -3917,6 +3861,7 @@ btnDownloadHostedZip.addEventListener("click", () => {
     }
     const token = ++hostedExportToken;
     const requestId = nextRequestId++;
+    activeHostedRequestId = requestId;
     btnDownloadHostedZip.disabled = true;
     try {
       const reply = await new Promise<WorkerToMainMessage>((resolve, reject) => {
@@ -4025,6 +3970,7 @@ initStudioCopyButtons();
 btnTestAnalyze.addEventListener("click", () => {
   void (async () => {
   if (!hasBuiltPack) return;
+  userInteracted = true;
   engineLoadToken += 1;
   const token = engineLoadToken;
   gameSelect.value = "built";
@@ -4150,7 +4096,7 @@ async function loadSampleManifest(): Promise<void> {
     }
     activeSampleGames = parsed;
     syncSourceControls();
-    if (!panelAnalyze.hidden && mediaMode === "none") {
+    if (!panelAnalyze.hidden && mediaMode === "none" && !userInteracted) {
       const requested = isRemoteGame(gameSelect.value) ? gameSelect.value : null;
       if (requested && activeSampleGames.has(requested)) {
         sourceMode = "sample";

@@ -50,7 +50,13 @@ import {
   PACK_LIMITS,
   spatialShapeMismatch,
 } from "@tabletopcv/core/internal";
-import { buildHostedPackZipFromLocal, formatBytes } from "./studio-helpers.js";
+import {
+  buildHostedPackZipFromLocal,
+  type ByteProgressCb,
+  createCappedAbortableFetch,
+  formatBytes,
+  SharedInFlight,
+} from "./studio-helpers.js";
 import type {
   BoostSummary,
   BuildPackItemMeta,
@@ -198,11 +204,40 @@ const modelCache = createModelSessionCache();
 let forceWasmFallback = false;
 let cachedDetector: Detector | null = null;
 const cachedEmbedders = new Map<string, Embedder>();
-const detectorInFlight = new Map<string, Promise<Detector>>();
-const embedderInFlight = new Map<string, Promise<Embedder>>();
+const detectorInFlight = new SharedInFlight<string, Detector>();
+const embedderInFlight = new SharedInFlight<string, Embedder>();
+const MAX_REMOTE_BUNDLE_CACHE = 2;
 const remoteBundleCache = new Map<RemoteGameKey, CustomPackBundle>();
-const remoteBundleInFlight = new Map<RemoteGameKey, Promise<CustomPackBundle>>();
+const remoteBundleInFlight = new SharedInFlight<RemoteGameKey, CustomPackBundle>();
 const modelBytesCache = new Map<string, Uint8Array>();
+
+function getCachedRemoteBundle(key: RemoteGameKey): CustomPackBundle | undefined {
+  const hit = remoteBundleCache.get(key);
+  if (!hit) return undefined;
+  // Refresh insertion order for LRU eviction.
+  remoteBundleCache.delete(key);
+  remoteBundleCache.set(key, hit);
+  return hit;
+}
+
+function setCachedRemoteBundle(key: RemoteGameKey, bundle: CustomPackBundle): void {
+  remoteBundleCache.delete(key);
+  remoteBundleCache.set(key, bundle);
+  while (remoteBundleCache.size > MAX_REMOTE_BUNDLE_CACHE) {
+    const oldest = remoteBundleCache.keys().next().value;
+    if (oldest === undefined) break;
+    remoteBundleCache.delete(oldest);
+  }
+}
+
+function transferableOwnedBuffer(bytes: Uint8Array): ArrayBuffer {
+  if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength && bytes.buffer instanceof ArrayBuffer) {
+    return bytes.buffer;
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
 
 let customBuiltBundle: CustomPackBundle | null = null;
 let lastBuiltPack: {
@@ -314,7 +349,19 @@ async function probeExecutionProviders(): Promise<ExecutionProvider[]> {
   }
 }
 
+async function deleteCachedBytes(url: string): Promise<void> {
+  if (typeof caches === "undefined") return;
+  try {
+    const cache = await caches.open(STUDIO_CACHE_NAME);
+    await cache.delete(url);
+  } catch {
+    // Ignore cache storage deletion errors.
+  }
+}
+
 async function releaseSessions(): Promise<void> {
+  detectorInFlight.abortAll();
+  embedderInFlight.abortAll();
   const seenEmb = new Set<unknown>();
   for (const emb of cachedEmbedders.values()) {
     if (!seenEmb.has(emb)) {
@@ -344,8 +391,7 @@ async function releaseSessions(): Promise<void> {
     }
   }
   modelCache.detectors.clear();
-  detectorInFlight.clear();
-  embedderInFlight.clear();
+  modelBytesCache.clear();
   clearActiveScanner();
   activeEngine = null;
   sentMetadataKey = null;
@@ -356,8 +402,6 @@ async function switchToWasmFallback(): Promise<void> {
   forceWasmFallback = true;
   await releaseSessions();
 }
-
-type ByteProgressCb = (loadedBytes: number, totalBytes: number) => void;
 
 async function fetchCappedBytes(
   url: string,
@@ -467,14 +511,13 @@ async function fetchPinnedBytes(
   }
   const diskCached = await readCachedBytes(url, expectedBytes);
   if (diskCached) {
-    const copy = new Uint8Array(diskCached.byteLength);
-    copy.set(diskCached);
-    const actualSha = await sha256HexWebCrypto(copy.buffer);
+    const actualSha = await sha256HexWebCrypto(transferableOwnedBuffer(diskCached));
     if (actualSha === expectedSha256) {
       modelBytesCache.set(expectedSha256, diskCached);
       onBytes?.(expectedBytes, expectedBytes);
       return diskCached;
     }
+    await deleteCachedBytes(url);
   }
   const bytes = await fetchCappedBytes(url, expectedBytes, expectedBytes, label, onBytes, signal);
   if (signal?.aborted) {
@@ -483,9 +526,7 @@ async function fetchPinnedBytes(
   if (bytes.byteLength !== expectedBytes) {
     throw new Error(`${label}: received ${bytes.byteLength} bytes, expected ${expectedBytes}`);
   }
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const actualSha = await sha256HexWebCrypto(copy.buffer);
+  const actualSha = await sha256HexWebCrypto(transferableOwnedBuffer(bytes));
   if (actualSha !== expectedSha256) {
     throw new Error(`${label}: SHA-256 verification failed`);
   }
@@ -517,40 +558,43 @@ async function ensureEmbedder(
     onBytes?.(spec.bytes, spec.bytes);
     return cachedBySha;
   }
-  const inFlight = embedderInFlight.get(spec.sha256);
-  if (inFlight) return inFlight;
-
-  const task = (async () => {
-    onProgress?.("Downloading card recognizer (~22 MB, cached on device)...");
-    const bytes = await fetchPinnedBytes(
-      spec.url,
-      spec.bytes,
-      spec.sha256,
-      `recognizer (${spec.profile})`,
-      onBytes,
-      signal,
-    );
-    if (signal?.aborted) throw new DOMException("Recognizer load aborted", "AbortError");
-    const emb = await withSerializedSessionInit(async () => {
-      if (signal?.aborted) throw new DOMException("Recognizer load aborted", "AbortError");
-      const providers = await probeExecutionProviders();
-      onProgress?.(
-        providers[0] === "webgpu"
-          ? "Starting local recognizer (WebGPU)..."
-          : "Starting local recognizer (CPU)...",
+  return embedderInFlight.acquire(
+    spec.sha256,
+    async (taskSignal, emitProgress, emitBytes) => {
+      emitProgress("Downloading card recognizer (~22 MB, cached on device)...");
+      const bytes = await fetchPinnedBytes(
+        spec.url,
+        spec.bytes,
+        spec.sha256,
+        `recognizer (${spec.profile})`,
+        emitBytes,
+        taskSignal,
       );
-      const created = await Embedder.create(bytes, spec.settings, providers);
-      if (!created) throw new Error("Could not initialize the local recognizer on WebGPU or WASM.");
-      return created;
-    });
-    cachedEmbedders.set(spec.profile, emb);
-    modelCache.embedders.set(spec.sha256, emb);
-    return emb;
-  })().finally(() => {
-    embedderInFlight.delete(spec.sha256);
-  });
-  embedderInFlight.set(spec.sha256, task);
-  return task;
+      if (taskSignal.aborted) throw new DOMException("Recognizer load aborted", "AbortError");
+      const emb = await withSerializedSessionInit(async () => {
+        if (taskSignal.aborted) throw new DOMException("Recognizer load aborted", "AbortError");
+        const providers = await probeExecutionProviders();
+        emitProgress(
+          providers[0] === "webgpu"
+            ? "Starting local recognizer (WebGPU)..."
+            : "Starting local recognizer (CPU)...",
+        );
+        const created = await Embedder.create(bytes, spec.settings, providers);
+        if (!created) throw new Error("Could not initialize the local recognizer on WebGPU or WASM.");
+        return created;
+      });
+      // CacheStorage persists verified ONNX weights across reloads; drop the RAM copy after init.
+      modelBytesCache.delete(spec.sha256);
+      if (taskSignal.aborted) {
+        await emb.release().catch(() => undefined);
+        throw new DOMException("Recognizer load aborted", "AbortError");
+      }
+      cachedEmbedders.set(spec.profile, emb);
+      modelCache.embedders.set(spec.sha256, emb);
+      return emb;
+    },
+    { onProgress, onBytes, signal },
+  );
 }
 
 async function ensureDetector(
@@ -569,35 +613,37 @@ async function ensureDetector(
       return cached;
     }
   }
-  const inFlight = detectorInFlight.get(PINNED_DETECTOR.sha256);
-  if (inFlight) return inFlight;
-
-  const task = (async () => {
-    onProgress?.("Downloading card detector (~9 MB, cached on device)...");
-    const bytes = await fetchPinnedBytes(
-      PINNED_DETECTOR.url,
-      PINNED_DETECTOR.bytes,
-      PINNED_DETECTOR.sha256,
-      "detector",
-      onBytes,
-      signal,
-    );
-    if (signal?.aborted) throw new DOMException("Detector load aborted", "AbortError");
-    const det = await withSerializedSessionInit(async () => {
-      if (signal?.aborted) throw new DOMException("Detector load aborted", "AbortError");
-      const providers = await probeExecutionProviders();
-      const created = await Detector.create(bytes, PINNED_DETECTOR.settings, providers);
-      if (!created) throw new Error("Could not initialize the local detector on WebGPU or WASM.");
-      return created;
-    });
-    cachedDetector = det;
-    modelCache.detectors.set(PINNED_DETECTOR.sha256, det);
-    return det;
-  })().finally(() => {
-    detectorInFlight.delete(PINNED_DETECTOR.sha256);
-  });
-  detectorInFlight.set(PINNED_DETECTOR.sha256, task);
-  return task;
+  return detectorInFlight.acquire(
+    PINNED_DETECTOR.sha256,
+    async (taskSignal, emitProgress, emitBytes) => {
+      emitProgress("Downloading card detector (~9 MB, cached on device)...");
+      const bytes = await fetchPinnedBytes(
+        PINNED_DETECTOR.url,
+        PINNED_DETECTOR.bytes,
+        PINNED_DETECTOR.sha256,
+        "detector",
+        emitBytes,
+        taskSignal,
+      );
+      if (taskSignal.aborted) throw new DOMException("Detector load aborted", "AbortError");
+      const det = await withSerializedSessionInit(async () => {
+        if (taskSignal.aborted) throw new DOMException("Detector load aborted", "AbortError");
+        const providers = await probeExecutionProviders();
+        const created = await Detector.create(bytes, PINNED_DETECTOR.settings, providers);
+        if (!created) throw new Error("Could not initialize the local detector on WebGPU or WASM.");
+        return created;
+      });
+      modelBytesCache.delete(PINNED_DETECTOR.sha256);
+      if (taskSignal.aborted) {
+        await det.release().catch(() => undefined);
+        throw new DOMException("Detector load aborted", "AbortError");
+      }
+      cachedDetector = det;
+      modelCache.detectors.set(PINNED_DETECTOR.sha256, det);
+      return det;
+    },
+    { onProgress, onBytes, signal },
+  );
 }
 
 function validatedArtTemplate(manifest: { art: PackArtTemplate | { mode: string } }): PackArtTemplate | null {
@@ -618,128 +664,135 @@ async function loadRemotePack(
   onBytes?: ByteProgressCb,
   signal?: AbortSignal,
 ): Promise<CustomPackBundle> {
-  const cached = remoteBundleCache.get(key);
+  const cached = getCachedRemoteBundle(key);
   if (cached) return cached;
-  const inFlight = remoteBundleInFlight.get(key);
-  if (inFlight) return inFlight;
+  return remoteBundleInFlight.acquire(
+    key,
+    async (taskSignal, emitProgress, emitBytes) => {
+      const cfg = REMOTE_GAMES[key];
+      emitProgress(`Fetching ${cfg.label} card list...`);
+      const manifestBytes = await fetchCappedBytes(
+        cfg.packUrl,
+        PACK_LIMITS.manifestBytes,
+        undefined,
+        `${cfg.label} manifest`,
+        undefined,
+        taskSignal,
+      );
+      const manifestRaw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(manifestBytes)) as unknown;
+      const val = validatePackManifest(manifestRaw, {
+        expectedMode: "remote",
+        modelProfile: UNIVERSAL_MODEL_PROFILE,
+      });
+      if (!val.ok || !val.manifest) {
+        throw new Error(val.issues.map((i) => i.message).join("; "));
+      }
+      const manifest = val.manifest;
+      const bankRef = manifest.banks.find((b) => b.modelProfile === UNIVERSAL_MODEL_PROFILE);
+      if (!bankRef || !manifest.catalog.url || !bankRef.url) {
+        throw new Error(`${cfg.label} pack is missing a remote ${UNIVERSAL_MODEL_PROFILE} bank.`);
+      }
+      const artTemplate = validatedArtTemplate(manifest);
+      const packTotal = manifest.catalog.bytes + bankRef.bytes;
+      const totalMb = (packTotal / (1024 * 1024)).toFixed(1);
+      emitProgress(`Downloading ${cfg.label} index (${totalMb} MB)...`);
+      let catLoaded = 0;
+      let bankLoaded = 0;
+      const reportPack = () => emitBytes(catLoaded + bankLoaded, packTotal);
 
-  const task = (async () => {
-    const cfg = REMOTE_GAMES[key];
-    onProgress?.(`Fetching ${cfg.label} card list...`);
-    const manifestBytes = await fetchCappedBytes(
-      cfg.packUrl,
-      PACK_LIMITS.manifestBytes,
-      undefined,
-      `${cfg.label} manifest`,
-      undefined,
-      signal,
-    );
-    const manifestRaw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(manifestBytes)) as unknown;
-    const val = validatePackManifest(manifestRaw, {
-      expectedMode: "remote",
-      modelProfile: UNIVERSAL_MODEL_PROFILE,
-    });
-    if (!val.ok || !val.manifest) {
-      throw new Error(val.issues.map((i) => i.message).join("; "));
-    }
-    const manifest = val.manifest;
-    const bankRef = manifest.banks.find((b) => b.modelProfile === UNIVERSAL_MODEL_PROFILE);
-    if (!bankRef || !manifest.catalog.url || !bankRef.url) {
-      throw new Error(`${cfg.label} pack is missing a remote ${UNIVERSAL_MODEL_PROFILE} bank.`);
-    }
-    const artTemplate = validatedArtTemplate(manifest);
-    const packTotal = manifest.catalog.bytes + bankRef.bytes;
-    const totalMb = (packTotal / (1024 * 1024)).toFixed(1);
-    onProgress?.(`Downloading ${cfg.label} index (${totalMb} MB)...`);
-    let catLoaded = 0;
-    let bankLoaded = 0;
-    const reportPack = () => onBytes?.(catLoaded + bankLoaded, packTotal);
+      const [catBytes, bankBytes] = await Promise.all([
+        fetchCappedBytes(
+          manifest.catalog.url,
+          PACK_LIMITS.catalogBytes,
+          manifest.catalog.bytes,
+          `${cfg.label} catalog`,
+          (loaded) => {
+            catLoaded = loaded;
+            reportPack();
+          },
+          taskSignal,
+        ),
+        fetchCappedBytes(
+          bankRef.url,
+          PACK_LIMITS.bankBytes,
+          bankRef.bytes,
+          `${cfg.label} bank`,
+          (loaded) => {
+            bankLoaded = loaded;
+            reportPack();
+          },
+          taskSignal,
+        ),
+      ]);
 
-    const [catBytes, bankBytes] = await Promise.all([
-      fetchCappedBytes(
-        manifest.catalog.url,
-        PACK_LIMITS.catalogBytes,
-        manifest.catalog.bytes,
-        `${cfg.label} catalog`,
-        (loaded) => {
-          catLoaded = loaded;
-          reportPack();
-        },
-        signal,
-      ),
-      fetchCappedBytes(
-        bankRef.url,
-        PACK_LIMITS.bankBytes,
-        bankRef.bytes,
-        `${cfg.label} bank`,
-        (loaded) => {
-          bankLoaded = loaded;
-          reportPack();
-        },
-        signal,
-      ),
-    ]);
+      const catCheck = await validatePackCatalog(catBytes, manifest.catalog);
+      const bankIssues = await validatePackBankBytes(bankBytes, bankRef, {
+        ...(catCheck.cardIds ? { catalogCardIds: catCheck.cardIds } : {}),
+      });
+      const allIssues = [...catCheck.issues, ...bankIssues];
+      if (allIssues.length > 0) {
+        throw new Error(allIssues.map((i) => i.message).join("; "));
+      }
 
-    const catCheck = await validatePackCatalog(catBytes, manifest.catalog);
-    const bankIssues = await validatePackBankBytes(bankBytes, bankRef, {
-      ...(catCheck.cardIds ? { catalogCardIds: catCheck.cardIds } : {}),
-    });
-    const allIssues = [...catCheck.issues, ...bankIssues];
-    if (allIssues.length > 0) {
-      throw new Error(allIssues.map((i) => i.message).join("; "));
-    }
+      const parsedCat = parseCatalog(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(catBytes)));
+      if (typeof parsedCat === "string") throw new Error(parsedCat);
+      const parsedBank = parseBankBinary(bankBytes);
+      if (!parsedBank) throw new Error(`Could not parse ${cfg.label} bank (expected binary CVBANK v1).`);
 
-    const parsedCat = parseCatalog(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(catBytes)));
-    if (typeof parsedCat === "string") throw new Error(parsedCat);
-    const parsedBank = parseBankBinary(bankBytes);
-    if (!parsedBank) throw new Error(`Could not parse ${cfg.label} bank (expected binary CVBANK v1).`);
-
-    const bundle: CustomPackBundle = {
-      label: cfg.label,
-      packId: manifest.packId,
-      modelProfile: bankRef.modelProfile,
-      bankSha256: bankRef.sha256,
-      bank: parsedBank,
-      cards: parsedCat.cards,
-      artTemplate,
-      acceptTau: bankRef.acceptTau,
-      acceptDelta: bankRef.acceptDelta,
-      rotationRetry: bankRef.rotationRetry ?? true,
-      spatialUrl: bankRef.spatialUrl ?? null,
-      spatialSha256: bankRef.spatialSha256 ?? null,
-      spatialBytes: bankRef.spatialBytes ?? null,
-    };
-    remoteBundleCache.set(key, bundle);
-    return bundle;
-  })().finally(() => {
-    remoteBundleInFlight.delete(key);
-  });
-  remoteBundleInFlight.set(key, task);
-  return task;
+      const bundle: CustomPackBundle = {
+        label: cfg.label,
+        packId: manifest.packId,
+        modelProfile: bankRef.modelProfile,
+        bankSha256: bankRef.sha256,
+        bank: parsedBank,
+        cards: parsedCat.cards,
+        artTemplate,
+        acceptTau: bankRef.acceptTau,
+        acceptDelta: bankRef.acceptDelta,
+        rotationRetry: bankRef.rotationRetry ?? true,
+        spatialUrl: bankRef.spatialUrl ?? null,
+        spatialSha256: bankRef.spatialSha256 ?? null,
+        spatialBytes: bankRef.spatialBytes ?? null,
+      };
+      setCachedRemoteBundle(key, bundle);
+      return bundle;
+    },
+    { onProgress, onBytes, signal },
+  );
 }
 
 async function attachRemoteSpatial(
   engine: ActiveEngine,
   bundle: CustomPackBundle,
   embedder: Embedder,
+  signal: AbortSignal,
 ): Promise<void> {
   if (!bundle.spatialUrl || !bundle.spatialSha256 || !bundle.spatialBytes || !embedder.spatialShape) {
     return;
   }
+  const maxBytes = Math.min(bundle.spatialBytes, PACK_LIMITS.spatialBytes);
+  const wrapped = createCappedAbortableFetch(fetch, maxBytes, signal);
   try {
     const lazy = await LazyRangeSpatialIndex.open(bundle.spatialUrl, {
+      fetchFn: wrapped.fetchFn,
       expectedSha256: bundle.spatialSha256,
       bankSha256: bundle.bankSha256,
       bankIds: [...new Set(bundle.bank.ids)],
     });
+    if (signal.aborted) {
+      throw new DOMException("Spatial index open aborted", "AbortError");
+    }
     if (lazy.totalBytes !== bundle.spatialBytes) {
       throw new Error(`spatial index byte size ${lazy.totalBytes} != manifest ${bundle.spatialBytes}`);
     }
     const shapeProblem = spatialShapeMismatch(lazy, embedder.spatialShape);
     if (shapeProblem) throw new Error(shapeProblem);
     engine.pipeline.setSpatial(new SpatialStage(lazy, DEFAULT_SPATIAL_CONFIG));
-  } catch {
+  } catch (err) {
+    if (signal.aborted || isAbortError(err)) throw err;
     // Spatial reranking is optional; continue with base vector matching.
+  } finally {
+    wrapped.finishOpen();
   }
 }
 
@@ -980,7 +1033,7 @@ async function ensureEngine(
     ]);
     if (isStale(sessionToken) || ac.signal.aborted) return null;
     const engine = buildPipelineFromBundle(target.key, bundle, detector, embedder);
-    await attachRemoteSpatial(engine, bundle, embedder);
+    await attachRemoteSpatial(engine, bundle, embedder, ac.signal);
     if (isStale(sessionToken) || ac.signal.aborted) return null;
     activeEngine = engine;
     lastBoostKey = "";
@@ -1341,7 +1394,7 @@ async function handleBuildPack(
   }
   const abortController = activeBuildAbort!;
   try {
-    const embedder = await ensureEmbedder(
+    let embedder = await ensureEmbedder(
       UNIVERSAL_MODEL_PROFILE,
       (message) => {
         if (buildToken === activeBuildToken) post({ type: "buildPackStatus", buildToken, message });
@@ -1359,37 +1412,72 @@ async function handleBuildPack(
       loadPixels: () => requestPixelsFromMain(buildToken, index, abortController.signal),
       ...(meta.externalIds ? { externalIds: meta.externalIds } : {}),
     }));
+    const runBuildPack = (activeEmb: Embedder) =>
+      buildBrowserPack({
+        embedder: activeEmb,
+        items,
+        packId: spec.packId,
+        displayName: spec.displayName,
+        shortName: spec.shortName,
+        cardFormat: spec.cardFormat,
+        languages: ["en"],
+        license: "Apache-2.0",
+        modelProfile: UNIVERSAL_MODEL_PROFILE,
+        recognizerId: PINNED_RECOGNIZER.id,
+        dim: PINNED_RECOGNIZER.settings.dim,
+        preprocessing: "dinov2_224",
+        acceptTau: 0.56,
+        acceptDelta: 0.05,
+        rotationRetry: true,
+        streamMatchers: { twitchCategories: [...spec.twitchCategories], youtubeTitlePatterns: [] },
+        batchSize: 8,
+        signal: abortController.signal,
+        onProgress: (done, total, elapsedMs) => {
+          if (buildToken === activeBuildToken) {
+            post({ type: "buildPackProgress", buildToken, done, total, elapsedMs, ep: activeEmb.ep });
+          }
+        },
+      });
     post({
       type: "buildPackStatus",
       buildToken,
       message: `Embedding 0 / ${items.length} cards on ${embedder.ep}...`,
     });
 
-    const built = await buildBrowserPack({
-      embedder,
-      items,
-      packId: spec.packId,
-      displayName: spec.displayName,
-      shortName: spec.shortName,
-      cardFormat: spec.cardFormat,
-      languages: ["en"],
-      license: "Apache-2.0",
-      modelProfile: UNIVERSAL_MODEL_PROFILE,
-      recognizerId: PINNED_RECOGNIZER.id,
-      dim: PINNED_RECOGNIZER.settings.dim,
-      preprocessing: "dinov2_224",
-      acceptTau: 0.56,
-      acceptDelta: 0.05,
-      rotationRetry: true,
-      streamMatchers: { twitchCategories: [...spec.twitchCategories], youtubeTitlePatterns: [] },
-      batchSize: 8,
-      signal: abortController.signal,
-      onProgress: (done, total, elapsedMs) => {
-        if (buildToken === activeBuildToken) {
-          post({ type: "buildPackProgress", buildToken, done, total, elapsedMs, ep: embedder.ep });
+    let built;
+    try {
+      built = await runBuildPack(embedder);
+    } catch (buildErr) {
+      if (
+        !abortController.signal.aborted &&
+        buildToken === activeBuildToken &&
+        !isAbortError(buildErr) &&
+        !forceWasmFallback &&
+        embedder.ep === "webgpu"
+      ) {
+        post({
+          type: "buildPackStatus",
+          buildToken,
+          message: "WebGPU error during embedding; retrying on CPU (WASM)...",
+        });
+        await switchToWasmFallback();
+        embedder = await ensureEmbedder(
+          UNIVERSAL_MODEL_PROFILE,
+          (message) => {
+            if (buildToken === activeBuildToken) post({ type: "buildPackStatus", buildToken, message });
+          },
+          undefined,
+          abortController.signal,
+        );
+        if (abortController.signal.aborted || buildToken !== activeBuildToken) {
+          post({ type: "buildPackCancelled", requestId, buildToken });
+          return;
         }
-      },
-    });
+        built = await runBuildPack(embedder);
+      } else {
+        throw buildErr;
+      }
+    }
 
     if (abortController.signal.aborted || buildToken !== activeBuildToken) {
       post({ type: "buildPackCancelled", requestId, buildToken });
@@ -1439,8 +1527,7 @@ async function handleBuildPack(
       names,
       externalIdsById,
     );
-    const zipCopy = new Uint8Array(built.zipBytes.byteLength);
-    zipCopy.set(built.zipBytes);
+    const zipBuf = transferableOwnedBuffer(built.zipBytes);
     post(
       {
         type: "buildPackDone",
@@ -1452,9 +1539,9 @@ async function handleBuildPack(
         bankSize: built.bankBytes.byteLength,
         sha256: built.manifest.banks[0]!.sha256,
         metadata,
-        zipBytes: zipCopy.buffer,
+        zipBytes: zipBuf,
       },
-      [zipCopy.buffer],
+      [zipBuf],
     );
   } catch (err) {
     if (abortController.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
@@ -1489,16 +1576,22 @@ ctx.addEventListener("message", (event: MessageEvent<MainToWorkerMessage>) => {
 
   switch (msg.type) {
     case "resetScanner": {
-      if (msg.sessionToken >= latestSessionToken) {
-        latestSessionToken = msg.sessionToken;
-        abortActiveEngine();
-      }
-      clearActiveScanner();
-      if (msg.clearEngine) {
-        activeEngine = null;
-        sentMetadataKey = null;
-        lastBoostKey = "";
-      }
+      if (msg.sessionToken < latestSessionToken) return;
+      const resetToken = msg.sessionToken;
+      latestSessionToken = resetToken;
+      abortActiveEngine();
+      enqueue(
+        async () => {
+          if (isStale(resetToken)) return;
+          clearActiveScanner();
+          if (msg.clearEngine) {
+            activeEngine = null;
+            sentMetadataKey = null;
+            lastBoostKey = "";
+          }
+        },
+        () => undefined,
+      );
       return;
     }
 
@@ -1543,34 +1636,41 @@ ctx.addEventListener("message", (event: MessageEvent<MainToWorkerMessage>) => {
         });
         return;
       }
-      const res = buildHostedPackZipFromLocal({
-        manifest: lastBuiltPack.manifest,
-        catalogBytes: lastBuiltPack.catalogBytes,
-        bankBytes: lastBuiltPack.bankBytes,
-        baseUrl: msg.baseUrl,
-        ...(msg.artUrlTemplate !== undefined ? { artUrlTemplate: msg.artUrlTemplate } : {}),
-        ...(msg.artAttribution !== undefined ? { artAttribution: msg.artAttribution } : {}),
-      });
-      if (!res.ok) {
+      try {
+        const res = buildHostedPackZipFromLocal({
+          manifest: lastBuiltPack.manifest,
+          catalogBytes: lastBuiltPack.catalogBytes,
+          bankBytes: lastBuiltPack.bankBytes,
+          baseUrl: msg.baseUrl,
+          ...(msg.artUrlTemplate !== undefined ? { artUrlTemplate: msg.artUrlTemplate } : {}),
+          ...(msg.artAttribution !== undefined ? { artAttribution: msg.artAttribution } : {}),
+        });
+        if (!res.ok) {
+          post({
+            type: "hostedZipError",
+            requestId: msg.requestId,
+            message: res.error,
+          });
+          return;
+        }
+        const zipBuf = transferableOwnedBuffer(res.zipBytes);
+        post(
+          {
+            type: "hostedZipDone",
+            requestId: msg.requestId,
+            packId: lastBuiltPack.manifest.packId,
+            manifestUrl: res.manifestUrl,
+            zipBytes: zipBuf,
+          },
+          [zipBuf],
+        );
+      } catch (err) {
         post({
           type: "hostedZipError",
           requestId: msg.requestId,
-          message: res.error,
+          message: err instanceof Error ? err.message : String(err),
         });
-        return;
       }
-      const zipCopy = new Uint8Array(res.zipBytes.byteLength);
-      zipCopy.set(res.zipBytes);
-      post(
-        {
-          type: "hostedZipDone",
-          requestId: msg.requestId,
-          packId: lastBuiltPack.manifest.packId,
-          manifestUrl: res.manifestUrl,
-          zipBytes: zipCopy.buffer,
-        },
-        [zipCopy.buffer],
-      );
       return;
     }
 
@@ -1693,6 +1793,7 @@ ctx.addEventListener("message", (event: MessageEvent<MainToWorkerMessage>) => {
     case "analyzeImage": {
       if (msg.sessionToken > latestSessionToken) {
         latestSessionToken = msg.sessionToken;
+        abortActiveEngine();
       }
       enqueue(
         () =>
@@ -1722,6 +1823,7 @@ ctx.addEventListener("message", (event: MessageEvent<MainToWorkerMessage>) => {
     case "pushFrame": {
       if (msg.sessionToken > latestSessionToken) {
         latestSessionToken = msg.sessionToken;
+        abortActiveEngine();
       }
       enqueue(
         () =>
@@ -1752,6 +1854,7 @@ ctx.addEventListener("message", (event: MessageEvent<MainToWorkerMessage>) => {
     case "release": {
       abortActiveEngine();
       activeBuildAbort?.abort();
+      remoteBundleInFlight.abortAll();
       rejectAllPendingPixels(new DOMException("Worker releasing", "AbortError"));
       enqueue(
         () => releaseSessions(),
