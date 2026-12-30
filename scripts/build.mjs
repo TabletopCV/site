@@ -35,7 +35,7 @@ const siteRoot = dirname(scriptDir);
 const publicDir = join(siteRoot, "public");
 const inspectDir = join(siteRoot, "inspect");
 
-const REPOSITORY_URL = "https://github.com/ryangswe/tabletopcv";
+const REPOSITORY_URL = "https://github.com/TabletopCV/tabletopcv";
 const TOY_SITE = "games/toy/";
 const DEMO_V020_PAGE = "https://huggingface.co/ryangdev/tabletopcv-demo-v020";
 const DEMO_V020_REVISION = "12628bdd2afaabbb43f75ffc53c80ad9a2af3928";

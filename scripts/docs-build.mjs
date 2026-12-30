@@ -763,7 +763,7 @@ export async function buildDocs({
   docsRoot,
   version: explicitVersion = null,
   outDir,
-  repoUrl = "https://github.com/ryangswe/tabletopcv",
+  repoUrl = "https://github.com/TabletopCV/tabletopcv",
 }) {
   const docsSrcDir = join(docsRoot, "docs");
   const docsOutDir = join(outDir, "docs");

@@ -951,7 +951,7 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(packsHtml).toContain("Watching a stream");
     expect(packsHtml).toContain("Bringing your own game");
     expect(packsHtml).toContain("https://tabletop.cv/extension");
-    expect(packsHtml).toContain("https://github.com/ryangswe/tabletopcv/tree/main/extension");
+    expect(packsHtml).toContain("https://github.com/TabletopCV/tabletopcv/tree/main/extension");
     expect(packsHtml).toContain("Hugging Face Datasets, GitHub Pages, or object storage");
     expect(packsHtml).not.toContain("GitHub Releases");
     expect(packsHtml).not.toContain("Build and verify in one command");
@@ -1855,14 +1855,14 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
           () =>
             ensureToolkitDocs({
               cacheDir,
-              toolkitConfig: { repo: "https://github.com/ryangswe/tabletopcv.git", ref: badRef },
+              toolkitConfig: { repo: "https://github.com/TabletopCV/tabletopcv.git", ref: badRef },
             }),
           `ref=${badRef}`,
         ).toThrow(/invalid ref/i);
         expect(existsSync(sentinel), `sentinel deleted for ref=${badRef}`).toBe(true);
         expect(existsSync(cacheDir), `cacheDir deleted for ref=${badRef}`).toBe(true);
       }
-      for (const badRepo of ["http://github.com/ryangswe/tabletopcv.git", "file:///etc/passwd", "not-a-url", "https://user:pass@github.com/a/b.git"]) {
+      for (const badRepo of ["http://github.com/TabletopCV/tabletopcv.git", "file:///etc/passwd", "not-a-url", "https://user:pass@github.com/a/b.git"]) {
         expect(
           () =>
             ensureToolkitDocs({
@@ -1874,7 +1874,7 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
       }
 
       // Hash-keyed cache dirs avoid collisions across different refs or repos.
-      const repoA = "https://github.com/ryangswe/tabletopcv.git";
+      const repoA = "https://github.com/TabletopCV/tabletopcv.git";
       const repoB = "https://github.com/example/tabletopcv.git";
       expect(toolkitCacheDirName(repoA, "release/1.0")).not.toBe(toolkitCacheDirName(repoA, "release_1.0"));
       expect(toolkitCacheDirName(repoA, "v0.24.0")).not.toBe(toolkitCacheDirName(repoB, "v0.24.0"));

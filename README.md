@@ -10,7 +10,7 @@ Serves:
 - `/studio/` Browser-local Analyze Workbench and Game Pack v1 builder (`studio/`, `public/studio/`)
 - `/inspect/` Hosted Vision Debug Inspector (`inspect/`)
 - `/packs/` Portable Game Pack v1 directory and generated `/packs/toy/` reference pack
-- `/docs/` Static docs compiled at build time from `ryangswe/tabletopcv` `docs/*.md` (`toolkit.json`)
+- `/docs/` Static docs compiled at build time from `TabletopCV/tabletopcv` `docs/*.md` (`toolkit.json`)
 - `/privacy/` Privacy policy (`public/privacy/`)
 - `/lib/` and `/_chunks/` Shared ONNX Runtime Web JSEP loader with streaming WASM reassembly (`worker/`)
 
