@@ -8,8 +8,16 @@
   "preview_urls": true,
   "observability": {
     "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 0.1,
+      "invocation_logs": false,
+      "persist": true
+    },
     "traces": {
-      "enabled": true
+      "enabled": true,
+      "head_sampling_rate": 0.05,
+      "persist": true
     }
   },
   "routes": [
@@ -21,6 +29,25 @@
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
-    "run_worker_first": true
+    "run_worker_first": [
+      "/*",
+      "!/fonts/*",
+      "!/media/games/*/thumbs/*",
+      "!/media/games/*/still.webp",
+      "!/media/reel-poster.webp",
+      "!/media/walkthrough-poster.webp",
+      "!/brand.css",
+      "!/demo-hosted.css",
+      "!/docs.css",
+      "!/site.css",
+      "!/docs.js",
+      "!/site.js",
+      "!/theme-init.js",
+      "!/theme-toggle.js",
+      "!/favicon.svg",
+      "!/og-image.png",
+      "!/notices.txt",
+      "!/lib/ort-wasm-simd-threaded.jsep.mjs"
+    ]
   }
 }

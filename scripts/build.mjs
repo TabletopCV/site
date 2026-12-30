@@ -749,7 +749,7 @@ export async function buildSite({
     }
 
     // 2. Copy showcase landing page (/), /packs/, /privacy/, /docs/ assets, shared brand.css, demo-hosted.css, theme scripts, favicon.svg, og-image.png, and notices.txt.
-    for (const name of ["brand.css", "site.css", "site.js", "docs.css", "docs.js", "demo-hosted.css", "theme-init.js", "theme-toggle.js"]) {
+    for (const name of ["_headers", "brand.css", "site.css", "site.js", "docs.css", "docs.js", "demo-hosted.css", "theme-init.js", "theme-toggle.js"]) {
       copyFileSync(join(publicDir, name), join(out, name));
     }
     copyFileSync(join(publicDir, "privacy", "index.html"), join(out, "privacy", "index.html"));

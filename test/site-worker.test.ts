@@ -1102,13 +1102,21 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     const cfg = JSON.parse(raw) as {
       name: string;
       workers_dev: boolean;
-      observability: { enabled: boolean; traces: { enabled: boolean } };
+      observability: {
+        enabled: boolean;
+        logs: { enabled: boolean; head_sampling_rate: number; invocation_logs: boolean; persist: boolean };
+        traces: { enabled: boolean; head_sampling_rate: number; persist: boolean };
+      };
       routes: Array<{ pattern: string; custom_domain: boolean }>;
-      assets: { directory: string; binding: string; run_worker_first: boolean };
+      assets: { directory: string; binding: string; run_worker_first: string[] };
     };
     expect(cfg.name).toBe("tabletop-cv");
     expect(cfg.workers_dev).toBe(false);
-    expect(cfg.observability).toEqual({ enabled: true, traces: { enabled: true } });
+    expect(cfg.observability).toEqual({
+      enabled: true,
+      logs: { enabled: true, head_sampling_rate: 0.1, invocation_logs: false, persist: true },
+      traces: { enabled: true, head_sampling_rate: 0.05, persist: true },
+    });
     expect(cfg.routes.map((r) => r.pattern)).toEqual([
       "tabletop.cv",
       "www.tabletop.cv",
@@ -1116,7 +1124,16 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
       "www.tabletopcv.com",
     ]);
     expect(cfg.routes.every((r) => r.custom_domain === true)).toBe(true);
-    expect(cfg.assets).toEqual({ directory: "./dist", binding: "ASSETS", run_worker_first: true });
+    expect(cfg.assets.directory).toBe("./dist");
+    expect(cfg.assets.binding).toBe("ASSETS");
+    expect(cfg.assets.run_worker_first[0]).toBe("/*");
+    expect(cfg.assets.run_worker_first).toContain("!/fonts/*");
+    expect(cfg.assets.run_worker_first).toContain("!/site.css");
+    expect(cfg.assets.run_worker_first).toContain("!/media/games/*/thumbs/*");
+    // HTML routes, chunked .wasm binaries, seekable videos, /packs/toy/*, and /_chunks/* must stay on the Worker.
+    expect(cfg.assets.run_worker_first).not.toContain("!/lib/*");
+    expect(cfg.assets.run_worker_first).not.toContain("!/media/*");
+    expect(cfg.assets.run_worker_first).not.toContain("!/packs/*");
   });
 
   it("builds dist with fonts, 1200x630 og-image.png, unified /studio/, and byte-identical chunked JSEP WASM", async () => {
