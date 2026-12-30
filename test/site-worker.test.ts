@@ -611,6 +611,10 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(packsHtml).toContain("TCGdex");
     expect(packsHtml).toContain("Lorcast");
     expect(packsHtml).toContain("RiftSight");
+    expect(packsHtml).toContain("Kenbunshoku");
+    expect(packsHtml).toContain("DuelSight");
+    expect(packsHtml).toContain("https://github.com/ryangswe/duelsight");
+    expect(packsHtml).toContain("Scryframe");
     expect(packsHtml).toContain("Wizards of the Coast");
     expect(packsHtml).toContain("Ravensburger");
     expect(packsHtml).toContain("Disney");
@@ -673,6 +677,8 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(privacyHtml).toContain("color-scheme");
     expect(privacyHtml).toContain("localStorage");
     expect(privacyHtml).toContain("namesOnly");
+    expect(privacyHtml).toContain('art.mode: "template"');
+    expect(privacyHtml).toContain('referrerpolicy="no-referrer"');
     expect(privacyHtml).toContain("Consent Card");
     expect(privacyHtml).toContain("IndexedDB");
     expect(privacyHtml).toContain(supportEmail);
@@ -864,6 +870,8 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(studioHtml).toContain("Share online (GitHub Pages or Hugging Face)");
     expect(studioHtml).toContain('id="pack-host-hint"');
     expect(studioHtml).toContain('id="pack-host-url"');
+    expect(studioHtml).toContain('id="pack-host-art-template"');
+    expect(studioHtml).toContain('id="pack-host-art-attribution"');
     expect(studioHtml).toContain('type="url"');
     expect(studioHtml).toContain('aria-describedby="pack-host-hint" aria-invalid="false"');
     expect(studioHtml).toContain('id="pack-host-error"');

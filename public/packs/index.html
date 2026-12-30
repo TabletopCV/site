@@ -253,11 +253,13 @@
       <div class="wrap">
         <h2 id="extension-title">Watch on YouTube &amp; Twitch.</h2>
         <p class="packs-intro">
-          Run any game pack as a local card-name hover overlay with the Chrome extension
-          (names-only, runs on your device, zero tracking). Watching Riftbound, One Piece, or
-          Magic? Dedicated extensions already exist:
+          Run any game pack as a local card hover overlay with the Chrome extension (runs on your
+          device, zero tracking). Packs with an attributed art host show full card art on hover
+          after you approve that host on the Consent Card, or fall back to card names only.
+          Watching Riftbound, One Piece, Yu-Gi-Oh!, or Magic? Dedicated extensions already exist:
           <a href="https://riftsight.gg" target="_blank" rel="noopener noreferrer">RiftSight</a>,
-          <a href="https://github.com/ryangswe/kenbunshoku" target="_blank" rel="noopener noreferrer">Kenbunshoku</a>, and
+          <a href="https://github.com/ryangswe/kenbunshoku" target="_blank" rel="noopener noreferrer">Kenbunshoku</a>,
+          <a href="https://github.com/ryangswe/duelsight" target="_blank" rel="noopener noreferrer">DuelSight</a>, and
           <a href="https://chromewebstore.google.com/detail/scryframe/mlmogdcgfhbhanmnhimogapcipponohj" target="_blank" rel="noopener noreferrer">Scryframe</a>.
         </p>
 
@@ -267,7 +269,8 @@
               <h3>Watching a stream</h3>
               <p class="packs-sublead">
                 Chrome Web Store listing is queued; load the unpacked pre-store build from GitHub
-                today. Recognition runs locally and displays card names only (not artwork).
+                today. Recognition runs locally, with opt-in card art from each pack's approved
+                HTTPS host (or names only).
               </p>
               <ol class="create-steps packs-viewer-steps">
                 <li>
@@ -276,7 +279,7 @@
                 </li>
                 <li>
                   <b>2</b>
-                  <span><strong>Paste a pack URL in Pack Manager.</strong> Copy a Reference pack URL above or paste a <code>tabletopcv-pack.json</code> URL from your community, review the Consent Card hosts, approve, and hover cards on YouTube or Twitch.</span>
+                  <span><strong>Paste a pack URL in Pack Manager.</strong> Copy a Reference pack URL above or paste a <code>tabletopcv-pack.json</code> URL from your community, review the Consent Card hosts and card art toggle, approve, and hover cards on YouTube or Twitch.</span>
                 </li>
               </ol>
 
@@ -285,7 +288,7 @@
                 <ol class="create-steps">
                   <li>
                     <b>1</b>
-                    <span><strong><a href="/studio/#build">Build a pack</a> in Studio.</strong> Drop card images (plus optional CSV or JSON names), test on a match clip, then expand <strong>Share online</strong> to download your <strong>Hosted Pack (.zip)</strong>.</span>
+                    <span><strong><a href="/studio/#build">Build a pack</a> in Studio.</strong> Drop card images (plus optional CSV or JSON names), test on a match clip, then expand <strong>Share online</strong> (with an optional card art URL template) to download your <strong>Hosted Pack (.zip)</strong>.</span>
                   </li>
                   <li>
                     <b>2</b>

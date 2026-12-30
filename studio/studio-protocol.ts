@@ -144,6 +144,8 @@ export type MainToWorkerMessage =
       readonly type: "buildHostedZip";
       readonly requestId: number;
       readonly baseUrl: string;
+      readonly artUrlTemplate?: string;
+      readonly artAttribution?: string;
     }
   | {
       readonly type: "release";

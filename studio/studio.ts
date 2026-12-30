@@ -299,6 +299,8 @@ const btnTestAnalyze = byId<HTMLButtonElement>("btn-test-analyze");
 const btnDownloadZip = byId<HTMLButtonElement>("btn-download-zip");
 const hostPackDisclosure = byId<HTMLDetailsElement>("host-pack-disclosure");
 const packHostUrl = byId<HTMLInputElement>("pack-host-url");
+const packHostArtTemplate = byId<HTMLInputElement>("pack-host-art-template");
+const packHostArtAttribution = byId<HTMLInputElement>("pack-host-art-attribution");
 const packHostError = byId<HTMLParagraphElement>("pack-host-error");
 const btnDownloadHostedZip = byId<HTMLButtonElement>("btn-download-hosted-zip");
 const packHostResult = byId<HTMLDivElement>("pack-host-result");
@@ -3852,7 +3854,11 @@ function cancelPendingHostedExport(): void {
 function resetHostedPackUi(closeDisclosure: boolean, clearUrl = false): void {
   cancelPendingHostedExport();
   setHostUrlError(null);
-  if (clearUrl) packHostUrl.value = "";
+  if (clearUrl) {
+    packHostUrl.value = "";
+    packHostArtTemplate.value = "";
+    packHostArtAttribution.value = "";
+  }
   packHostResult.hidden = true;
   packHostManifestUrl.textContent = "";
   delete btnCopyHostedUrl.dataset.copied;
@@ -3888,6 +3894,19 @@ packHostUrl.addEventListener("input", () => {
   }
 });
 
+for (const artInput of [packHostArtTemplate, packHostArtAttribution]) {
+  artInput.addEventListener("input", () => {
+    cancelPendingHostedExport();
+    if (!packHostResult.hidden) {
+      packHostResult.hidden = true;
+      packHostManifestUrl.textContent = "";
+    }
+    if (!packHostError.hidden) {
+      setHostUrlError(null);
+    }
+  });
+}
+
 btnDownloadHostedZip.addEventListener("click", () => {
   void (async () => {
     if (!hasBuiltPack) {
@@ -3908,6 +3927,8 @@ btnDownloadHostedZip.addEventListener("click", () => {
           type: "buildHostedZip",
           requestId,
           baseUrl: packHostUrl.value,
+          artUrlTemplate: packHostArtTemplate.value,
+          artAttribution: packHostArtAttribution.value,
         });
       });
       if (token !== hostedExportToken || reply.type !== "hostedZipDone") return;

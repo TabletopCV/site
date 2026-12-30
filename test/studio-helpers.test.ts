@@ -599,5 +599,61 @@ describe("studio-helpers", () => {
       });
       expect(res.ok).toBe(false);
     });
+
+    it("supports optional HTTPS card art URL template + attribution and rejects unsafe templates", () => {
+      const withArt = buildHostedPackZipFromLocal({
+        manifest: localManifest,
+        catalogBytes,
+        bankBytes,
+        baseUrl: "https://you.github.io/my-game-pack/",
+        artUrlTemplate: "https://assets.riftsight.gg/cards/{cardId}.webp",
+        artAttribution: "Card art via RiftSight",
+      });
+      expect(withArt.ok).toBe(true);
+      if (withArt.ok) {
+        const files = readStoreZipEntries(withArt.zipBytes);
+        const manifest = JSON.parse(new TextDecoder("utf-8").decode(files.get("tabletopcv-pack.json")!)) as {
+          art: { mode: string; urlTemplate?: string; attribution?: string };
+        };
+        expect(manifest.art).toEqual({
+          mode: "template",
+          urlTemplate: "https://assets.riftsight.gg/cards/{cardId}.webp",
+          attribution: "Card art via RiftSight",
+          attributionUrl: null,
+        });
+      }
+
+      const defaultCredit = buildHostedPackZipFromLocal({
+        manifest: localManifest,
+        catalogBytes,
+        bankBytes,
+        baseUrl: "https://you.github.io/my-game-pack/",
+        artUrlTemplate: "https://cdn.example.com/cards/{cardId}.jpg",
+      });
+      expect(defaultCredit.ok).toBe(true);
+      if (defaultCredit.ok) {
+        const files = readStoreZipEntries(defaultCredit.zipBytes);
+        const manifest = JSON.parse(new TextDecoder("utf-8").decode(files.get("tabletopcv-pack.json")!)) as {
+          art: { attribution?: string };
+        };
+        expect(manifest.art.attribution).toBe("Card art via cdn.example.com");
+      }
+
+      for (const badTpl of [
+        "http://cdn.example.com/cards/{cardId}.jpg",
+        "https://cdn.example.com/cards/static.jpg",
+        "https://{cardId}.example.com/card.jpg",
+        "https://cdn.example.com/cards/{cardId}.jpg?sig=1",
+      ]) {
+        const bad = buildHostedPackZipFromLocal({
+          manifest: localManifest,
+          catalogBytes,
+          bankBytes,
+          baseUrl: "https://you.github.io/my-game-pack/",
+          artUrlTemplate: badTpl,
+        });
+        expect(bad.ok, `expected art template rejection for ${badTpl}`).toBe(false);
+      }
+    });
   });
 });

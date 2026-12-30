@@ -1546,6 +1546,8 @@ ctx.addEventListener("message", (event: MessageEvent<MainToWorkerMessage>) => {
         catalogBytes: lastBuiltPack.catalogBytes,
         bankBytes: lastBuiltPack.bankBytes,
         baseUrl: msg.baseUrl,
+        ...(msg.artUrlTemplate !== undefined ? { artUrlTemplate: msg.artUrlTemplate } : {}),
+        ...(msg.artAttribution !== undefined ? { artAttribution: msg.artAttribution } : {}),
       });
       if (!res.ok) {
         post({

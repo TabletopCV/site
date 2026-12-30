@@ -168,7 +168,7 @@
               <li>
                 <code>https://www.youtube.com/*</code> and <code>https://www.twitch.tv/*</code>:
                 allows the content script to read frames locally from the active
-                <code>&lt;video&gt;</code> element on watch pages and render the isolated card-name
+                <code>&lt;video&gt;</code> element on watch pages and render the isolated card
                 tooltip when you hover over a card.
               </li>
               <li>
@@ -180,14 +180,19 @@
             </ul>
           </li>
           <li>
-            <strong>User-added Game Packs (names-only in v0.1):</strong> The built-in Toy Card Game
+            <strong>User-added Game Packs &amp; opt-in card art:</strong> The built-in Toy Card Game
             demo works 100% offline with zero network calls. Adding a remote Game Pack by HTTPS URL
             happens only after you enter or confirm a URL and approve the
             <strong>Consent Card</strong> showing every resolved HTTPS origin before any binary is
-            downloaded. In <code>v0.1</code>, packs run strictly in <code>namesOnly</code> mode
-            (card names and numerical embedding vectors only, with zero remote card images fetched
-            and zero executable JavaScript, WebAssembly, or custom <code>.onnx</code> models
-            allowed). Local folder packs never fall back to the network.
+            downloaded. Packs contain static data only (card names and numerical embedding vectors;
+            zero executable JavaScript, WebAssembly, or custom <code>.onnx</code> models). The
+            extension bundles zero third-party card artwork. If a pack declares an attributed HTTPS
+            card art host (<code>art.mode: "template"</code>), the Consent Card discloses that exact
+            host with a per-pack toggle: when enabled, your browser fetches the hovered card's image
+            directly from that approved HTTPS host inside the isolated tooltip frame with
+            <code>referrerpolicy="no-referrer"</code> (no YouTube/Twitch URL or browsing history is
+            sent); unchecking card art or using a <code>namesOnly</code> pack makes zero external
+            image requests. Local folder packs never fall back to the network for pack binaries.
           </li>
           <li>
             <strong>Local storage and immediate deletion:</strong> Installed Game Packs are stored

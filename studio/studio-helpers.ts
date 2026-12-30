@@ -688,6 +688,8 @@ export interface BuildHostedPackZipInput {
   readonly catalogBytes: Uint8Array;
   readonly bankBytes: Uint8Array;
   readonly baseUrl: string;
+  readonly artUrlTemplate?: string;
+  readonly artAttribution?: string;
 }
 
 export type BuildHostedPackZipResult =
@@ -786,6 +788,31 @@ export function buildHostedPackZipFromLocal(input: BuildHostedPackZipInput): Bui
   const bankUrl = `${normalizedBase}bank.bin`;
   const manifestUrl = `${normalizedBase}tabletopcv-pack.json`;
 
+  const rawArtTpl = (input.artUrlTemplate ?? "").trim();
+  let artSection:
+    | { readonly mode: "namesOnly" }
+    | { readonly mode: "template"; readonly urlTemplate: string; readonly attribution: string; readonly attributionUrl: null } = {
+    mode: "namesOnly",
+  };
+  if (rawArtTpl.length > 0) {
+    let defaultCredit = "Card art";
+    try {
+      const parsedArt = new URL(rawArtTpl.replace(/\{[^}]*\}/g, "placeholder"));
+      if (parsedArt.hostname) {
+        defaultCredit = `Card art via ${parsedArt.hostname}`;
+      }
+    } catch {
+      // Let validatePackManifest produce the canonical error below.
+    }
+    const credit = (input.artAttribution ?? "").trim() || defaultCredit;
+    artSection = {
+      mode: "template",
+      urlTemplate: rawArtTpl,
+      attribution: credit,
+      attributionUrl: null,
+    };
+  }
+
   const hostedManifest = {
     schemaVersion: input.manifest.schemaVersion,
     packId: input.manifest.packId,
@@ -813,7 +840,7 @@ export function buildHostedPackZipFromLocal(input: BuildHostedPackZipInput): Bui
         ...(bank.rotationRetry !== undefined ? { rotationRetry: bank.rotationRetry } : {}),
       },
     ],
-    art: { mode: "namesOnly" as const },
+    art: artSection,
     streamMatchers: {
       twitchCategories: [...input.manifest.streamMatchers.twitchCategories],
       youtubeTitlePatterns: [...input.manifest.streamMatchers.youtubeTitlePatterns],
