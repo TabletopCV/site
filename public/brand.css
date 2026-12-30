@@ -320,6 +320,21 @@
   }
 }
 
+@media (max-width: 479px) {
+  .tcv-nav .tcv-nav-gh {
+    display: none;
+  }
+}
+
+@media (max-width: 379px) {
+  .tcv-brand {
+    font-size: 1rem;
+  }
+  .tcv-nav {
+    gap: 10px;
+  }
+}
+
 /* Shared clickable walkthrough video shell (used on /#create and /docs/start-here/) */
 .tcv-video-shell {
   position: relative;

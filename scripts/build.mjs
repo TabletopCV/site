@@ -83,6 +83,7 @@ let resvgInitPromise = null;
 
 function adaptiveBrandHeader(activeRoute, repoUrl) {
   const studioCurrent = activeRoute === "studio" ? ' aria-current="page"' : "";
+  const packsCurrent = activeRoute === "packs" ? ' aria-current="page"' : "";
   return `<header class="tcv-header">
   <div class="tcv-header-inner">
     <a class="tcv-brand" href="/" aria-label="TabletopCV home">
@@ -97,8 +98,9 @@ function adaptiveBrandHeader(activeRoute, repoUrl) {
     </a>
     <nav class="tcv-nav" aria-label="Primary">
       <a href="/studio/"${studioCurrent}>Studio</a>
+      <a href="/packs/"${packsCurrent}>Packs</a>
       <a href="/docs/">Docs</a>
-      <a href="${repoUrl}" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a class="tcv-nav-gh" href="${repoUrl}" target="_blank" rel="noopener noreferrer">GitHub</a>
       <button type="button" class="tcv-theme-toggle" id="theme-toggle">
         <span class="theme-opt-dark">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
@@ -296,6 +298,7 @@ export function bundleDeployMedia(mediaDir, out) {
             : {}),
         }
       : {}),
+    ...(raw.bridgeDeskPreview ? { bridgeDeskPreview: copySafeMediaFile(mediaDir, raw.bridgeDeskPreview, outMediaDir) } : {}),
     defaultGame: typeof raw.defaultGame === "string" ? raw.defaultGame : raw.games[0].id,
     games: raw.games.map((game) => {
       const still = copySafeMediaFile(mediaDir, game.still, outMediaDir);
@@ -357,7 +360,8 @@ export function bundleDeployMedia(mediaDir, out) {
   const extensionWalkthroughMedia = rewritten.extensionWalkthrough
     ? { src: rewritten.extensionWalkthrough, poster: rewritten.extensionWalkthroughPoster ?? null }
     : null;
-  return { rewritten, defaultGame, defaultCard, demoSamples, walkthroughMedia, extensionWalkthroughMedia };
+  const bridgeDeskPreview = rewritten.bridgeDeskPreview ?? null;
+  return { rewritten, defaultGame, defaultCard, demoSamples, walkthroughMedia, extensionWalkthroughMedia, bridgeDeskPreview };
 }
 
 function sha256Hex(buf) {
@@ -755,12 +759,15 @@ export async function buildSite({
       version: toolkitConfig.version ?? "0.24.0",
       outDir: out,
       repoUrl,
-      walkthroughMedia: mediaBundle?.walkthroughMedia ?? null,
     });
 
     let indexHtml = readFileSync(join(publicDir, "index.html"), "utf-8");
+    const bridgeDeskFallback = `<pre class="run-bridge-cmd" tabindex="0"><code>tabletopcv bridge \\
+  --weights ./weights \\
+  --pack ./packs/my-game \\
+  --camera 0 --fps 2.0</code></pre>`;
     if (mediaBundle) {
-      const { defaultGame, defaultCard, walkthroughMedia } = mediaBundle;
+      const { defaultGame, defaultCard, bridgeDeskPreview } = mediaBundle;
       indexHtml = replaceOnce(
         indexHtml,
         "<!-- TABLETOPCV_MEDIA_META -->",
@@ -799,17 +806,17 @@ export async function buildSite({
       );
       indexHtml = replaceOnce(
         indexHtml,
-        "<!-- TABLETOPCV_WALKTHROUGH_MEDIA -->",
-        walkthroughMedia
-          ? `<div class="path-video-wrap"><div class="tcv-video-shell"><video class="path-video" controls playsinline preload="metadata" width="1280" height="720"${walkthroughMedia.poster ? ` poster="${escapeAttr(walkthroughMedia.poster)}"` : ""} src="${escapeAttr(walkthroughMedia.src)}"></video><button type="button" class="tcv-video-play" aria-label="Play 0:33 walkthrough video"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg></button></div><p class="path-video-cap">0:33 walkthrough: from card list &amp; match clip to live hovers.</p></div>`
-          : "",
+        "<!-- TABLETOPCV_BRIDGE_PREVIEW -->",
+        bridgeDeskPreview
+          ? `<figure class="run-capture"><img src="${escapeAttr(bridgeDeskPreview)}" width="1280" height="720" loading="lazy" decoding="async" alt="TabletopCV Broadcast Desk showing a 16:9 live digital table view, locked and tapped cards, and an on-air spotlight card"></figure>`
+          : bridgeDeskFallback,
         "index.html",
       );
     } else {
       indexHtml = replaceOnce(indexHtml, "  <!-- TABLETOPCV_MEDIA_META -->\n", "", "index.html");
       indexHtml = replaceOnce(indexHtml, "                <!-- TABLETOPCV_HERO_STILL -->\n", "", "index.html");
       indexHtml = replaceOnce(indexHtml, "                <!-- TABLETOPCV_HERO_THUMB -->\n", "", "index.html");
-      indexHtml = replaceOnce(indexHtml, "                  <!-- TABLETOPCV_WALKTHROUGH_MEDIA -->\n", "", "index.html");
+      indexHtml = replaceOnce(indexHtml, "          <!-- TABLETOPCV_BRIDGE_PREVIEW -->", `          ${bridgeDeskFallback}`, "index.html");
     }
     writeFileSync(join(out, "index.html"), indexHtml, "utf-8");
     writeFileSync(join(out, "favicon.svg"), FAVICON_SVG, "utf-8");
