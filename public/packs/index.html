@@ -80,8 +80,9 @@
       <div class="wrap">
         <h2 id="community-packs-title">Reference Packs</h2>
         <p class="packs-intro">
-          98,895 physical cards across 6 reference games plus a synthetic test pack (Apache-2.0).
-          Zero card artwork is stored or redistributed; supported packs link to Scryfall, TCGdex, Lorcast, or RiftSight.
+          99,459 physical cards across 6 reference games (Apache-2.0).
+          Zero card artwork is stored or redistributed; every reference pack links to attributed
+          card art via Scryfall, TCGdex, DuelSight, Kenbunshoku, Lorcast, or RiftSight.
         </p>
 
         <div class="pack-grid" id="pack-directory-grid">
@@ -135,10 +136,10 @@
                 <h3>Yu-Gi-Oh!</h3>
                 <span class="pack-badge">Reference</span>
               </div>
-              <p>Names-only reference pack covering Yu-Gi-Oh! printings for local replay and webcam recognition.</p>
+              <p>Reference pack covering Yu-Gi-Oh! printings with attributed DuelSight artwork links.</p>
               <dl class="pack-facts">
                 <div><dt>Indexed cards</dt><dd>14,639</dd></div>
-                <div><dt>Card art</dt><dd>Names only</dd></div>
+                <div><dt>Card art</dt><dd>DuelSight</dd></div>
                 <div><dt>Detail matching</dt><dd>Base</dd></div>
               </dl>
             </div>
@@ -157,10 +158,10 @@
                 <h3>One Piece</h3>
                 <span class="pack-badge">Reference</span>
               </div>
-              <p>Names-only reference pack covering One Piece Card Game with fine-detail matching.</p>
+              <p>Reference pack covering One Piece Card Game with fine-detail matching and attributed Kenbunshoku artwork links.</p>
               <dl class="pack-facts">
-                <div><dt>Indexed cards</dt><dd>5,316</dd></div>
-                <div><dt>Card art</dt><dd>Names only</dd></div>
+                <div><dt>Indexed cards</dt><dd>5,880</dd></div>
+                <div><dt>Card art</dt><dd>Kenbunshoku</dd></div>
                 <div><dt>Detail matching</dt><dd>Spatial</dd></div>
               </dl>
             </div>
@@ -216,33 +217,11 @@
               <p class="pack-status" role="status" aria-live="polite" hidden></p>
             </div>
           </article>
-
-          <article class="pack-card" data-pack-id="toy-game">
-            <div>
-              <div class="pack-head">
-                <h3>Toy Card Game</h3>
-                <span class="pack-badge pack-badge--starter">Synthetic test pack</span>
-              </div>
-              <p>Synthetic geometric cards for testing pack verification, hosting, and local browser imports.</p>
-              <dl class="pack-facts">
-                <div><dt>Indexed cards</dt><dd>20 synthetic</dd></div>
-                <div><dt>Card art</dt><dd>Names only</dd></div>
-                <div><dt>Detail matching</dt><dd>Base</dd></div>
-              </dl>
-            </div>
-            <div>
-              <div class="pack-actions">
-                <button type="button" class="btn primary pack-install-btn" data-pack-key="toy">Copy pack URL</button>
-                <a class="btn" href="/packs/toy/tabletopcv-pack.json">Manifest</a>
-              </div>
-              <p class="pack-status" role="status" aria-live="polite" hidden></p>
-            </div>
-          </article>
         </div>
 
         <p class="pack-disclaimer">
-          Reference packs carry card names, numeric index data, and optional links to attributed
-          open APIs (zero card images stored or redistributed by TabletopCV). Independent fan and
+          Reference packs carry card names, numeric index data, and links to attributed card art
+          hosts (zero card images stored or redistributed by TabletopCV). Independent fan and
           developer indexes, not affiliated with or endorsed by Wizards of the Coast, The Pokémon
           Company, Konami, Bandai, Ravensburger, Disney, Riot Games, or Bushiroad.
         </p>
@@ -254,9 +233,9 @@
         <h2 id="extension-title">Watch on YouTube &amp; Twitch.</h2>
         <p class="packs-intro">
           Run any game pack as a local card hover overlay with the Chrome extension (runs on your
-          device, zero tracking). Packs with an attributed art host show full card art on hover
-          after you approve that host on the Consent Card, or fall back to card names only.
-          Watching Riftbound, One Piece, Yu-Gi-Oh!, or Magic? Dedicated extensions already exist:
+          device, zero tracking). Approve a pack's card art host on the Consent Card to see full
+          card artwork on hover. Watching Riftbound, One Piece, Yu-Gi-Oh!, or Magic? Dedicated
+          extensions already exist:
           <a href="https://riftsight.gg" target="_blank" rel="noopener noreferrer">RiftSight</a>,
           <a href="https://github.com/ryangswe/kenbunshoku" target="_blank" rel="noopener noreferrer">Kenbunshoku</a>,
           <a href="https://github.com/ryangswe/duelsight" target="_blank" rel="noopener noreferrer">DuelSight</a>, and
@@ -269,8 +248,8 @@
               <h3>Watching a stream</h3>
               <p class="packs-sublead">
                 Chrome Web Store listing is queued; load the unpacked pre-store build from GitHub
-                today. Recognition runs locally, with opt-in card art from each pack's approved
-                HTTPS host (or names only).
+                today. Recognition runs locally, and card artwork loads directly from each pack's
+                approved HTTPS host.
               </p>
               <ol class="create-steps packs-viewer-steps">
                 <li>
@@ -279,7 +258,7 @@
                 </li>
                 <li>
                   <b>2</b>
-                  <span><strong>Paste a pack URL in Pack Manager.</strong> Copy a Reference pack URL above or paste a <code>tabletopcv-pack.json</code> URL from your community, review the Consent Card hosts and card art toggle, approve, and hover cards on YouTube or Twitch.</span>
+                  <span><strong>Install a pack in Pack Manager.</strong> Pick a Reference pack in one click or paste a <code>tabletopcv-pack.json</code> URL from your community, review the Consent Card hosts, approve, and hover cards on YouTube or Twitch.</span>
                 </li>
               </ol>
 
@@ -288,7 +267,7 @@
                 <ol class="create-steps">
                   <li>
                     <b>1</b>
-                    <span><strong><a href="/studio/#build">Build a pack</a> in Studio.</strong> Drop card images (plus optional CSV or JSON names), test on a match clip, then expand <strong>Share online</strong> (with an optional card art URL template) to download your <strong>Hosted Pack (.zip)</strong>.</span>
+                    <span><strong><a href="/studio/#build">Build a pack</a> in Studio.</strong> Drop card images (plus optional CSV or JSON names), test on a match clip, then expand <strong>Share online</strong> (with your card art URL template) to download your <strong>Hosted Pack (.zip)</strong>.</span>
                   </li>
                   <li>
                     <b>2</b>
@@ -380,21 +359,7 @@
                   <span class="copy-tip" role="status"></span>
                 </span>
                 <pre tabindex="0"><code id="pack-cmd-verify">tabletopcv pack verify "$WORK/my-game-pack"
-tabletopcv pack verify https://tabletop.cv/packs/toy/tabletopcv-pack.json</code></pre>
-              </div>
-            </div>
-
-            <div class="code-group">
-              <p class="code-label">Reference synthetic Toy Game Pack v1 URL (20 synthetic cards, Apache-2.0, CORS *)</p>
-              <div class="code-block copyable">
-                <span class="copy">
-                  <button type="button" class="copy-button" command="--copy" commandfor="pack-url-toy" aria-label="Copy Toy Game Pack v1 HTTPS URL">
-                    <svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>
-                    <svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>
-                  </button>
-                  <span class="copy-tip" role="status"></span>
-                </span>
-                <pre tabindex="0"><code id="pack-url-toy">https://tabletop.cv/packs/toy/tabletopcv-pack.json</code></pre>
+tabletopcv pack verify https://huggingface.co/ryangdev/tabletopcv-demo-v024/resolve/6559a54e1a5aae57440b60dd542c310d7ff75661/riftbound-pack.json</code></pre>
               </div>
             </div>
           </div>

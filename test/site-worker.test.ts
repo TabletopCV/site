@@ -303,7 +303,7 @@ describe("tabletop.cv Cloudflare Worker", () => {
     expect(studioCsp).not.toContain("https://api.scryfall.com");
     expect(studioCsp).not.toContain("https://api.tcgdex.net");
     expect(studioCsp).not.toContain("https://api.lorcast.com");
-    expect(studioCsp).toContain("img-src 'self' blob: data: https://assets.riftsight.gg https://cards.scryfall.io https://assets.tcgdex.net https://cards.lorcast.io");
+    expect(studioCsp).toContain("img-src 'self' blob: data: https://assets.riftsight.gg https://cards.scryfall.io https://assets.tcgdex.net https://cards.lorcast.io https://cdn.kenbunshoku.com https://cdn.duelsight.com");
     expect(studioCsp).toContain("media-src 'self' blob:");
     expect(studioCsp).toContain("font-src 'self'");
     expect(studioRes.headers.get("Permissions-Policy")).toBe("camera=(self), microphone=(), geolocation=()");
@@ -551,7 +551,7 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(html).toContain('id="community-projects"');
 
     // /packs/ page shares the same Palette #1 Warm Paper + Dark Mode system, 4-item top nav,
-    // Reference Packs directory (real TCGs first, Toy Game last), viewer-first Chrome extension guide, and CLI commands.
+    // Reference Packs directory (all 6 real TCGs with full card art), viewer-first Chrome extension guide, and CLI commands.
     const packsHtml = readFileSync(join(publicDir, "packs", "index.html"), "utf-8");
     expect(Array.from(primaryNav(packsHtml).matchAll(/<a\b[^>]*>([^<]+)<\/a>/g), (m) => m[1])).toEqual([
       "Studio",
@@ -560,7 +560,7 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
       "GitHub",
     ]);
     expect(packsHtml).toContain("Reference Packs");
-    expect(packsHtml).toContain("98,895 physical cards");
+    expect(packsHtml).toContain("99,459 physical cards");
     expect(packsHtml).toContain("Build a pack</a>");
     expect(packsHtml).toContain('href="/studio/#build"');
     expect(packsHtml).toContain('href="#community-packs">Reference packs</a>');
@@ -581,9 +581,10 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(packsHtml).toContain('href="/docs/serve/"');
     expect(packsHtml).toContain('href="/docs/extension/"');
     expect(packsHtml).toContain('href="/docs/pack-spec/"');
-    expect(packsHtml.indexOf('data-pack-id="mtg"')).toBeLessThan(packsHtml.indexOf('data-pack-id="toy-game"'));
-    expect(packsHtml.indexOf('data-pack-id="riftbound"')).toBeLessThan(packsHtml.indexOf('data-pack-id="toy-game"'));
-    expect(packsHtml).toContain("Synthetic test pack");
+    expect(packsHtml).not.toContain('data-pack-id="toy-game"');
+    expect(packsHtml).not.toContain("Synthetic test pack");
+    expect(packsHtml).not.toContain("Toy Card Game");
+    expect(packsHtml).not.toContain("Names only");
     expect(packsHtml).not.toContain(">Community</span>");
     for (const m of packsHtml.matchAll(/<summary\b[^>]*>([\s\S]*?)<\/summary>/gi)) {
       expect(m[1]).not.toMatch(/<h[1-6]\b/i);
@@ -594,7 +595,6 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(packsHtml).toContain('href="/studio/?game=onepiece"');
     expect(packsHtml).toContain('href="/studio/?game=lorcana"');
     expect(packsHtml).toContain('href="/studio/?game=riftbound"');
-    expect(packsHtml).toContain("Toy Card Game");
     expect(packsHtml).toContain("Magic: The Gathering");
     expect(packsHtml).toContain("54,091");
     expect(packsHtml).toContain("Pokémon TCG");
@@ -602,7 +602,7 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(packsHtml).toContain("Yu-Gi-Oh!");
     expect(packsHtml).toContain("14,639");
     expect(packsHtml).toContain("One Piece");
-    expect(packsHtml).toContain("5,316");
+    expect(packsHtml).toContain("5,880");
     expect(packsHtml).toContain("Disney Lorcana");
     expect(packsHtml).toContain("3,515");
     expect(packsHtml).toContain("Riftbound");
@@ -648,8 +648,8 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(packsHtml).toContain("tabletopcv pack build");
     expect(packsHtml).toContain("$WORK/tabletopcv-try");
     expect(packsHtml).toContain("tabletopcv pack verify");
-    expect(packsHtml).toContain("https://tabletop.cv/packs/toy/tabletopcv-pack.json");
-    expect(packsHtml).toContain('commandfor="pack-url-toy"');
+    expect(packsHtml).toContain("6559a54e1a5aae57440b60dd542c310d7ff75661/riftbound-pack.json");
+    expect(packsHtml).not.toContain('commandfor="pack-url-toy"');
     expect(packsHtml).toContain('href="/privacy/"');
     expect(packsHtml).toContain(supportEmail);
     expect(packsHtml).toContain('command="--copy"');
@@ -676,7 +676,8 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(privacyHtml).toContain('id="theme-toggle"');
     expect(privacyHtml).toContain("color-scheme");
     expect(privacyHtml).toContain("localStorage");
-    expect(privacyHtml).toContain("namesOnly");
+    expect(privacyHtml).not.toContain("Toy Card Game");
+    expect(privacyHtml).not.toContain("per-pack toggle");
     expect(privacyHtml).toContain('art.mode: "template"');
     expect(privacyHtml).toContain('referrerpolicy="no-referrer"');
     expect(privacyHtml).toContain("Consent Card");
@@ -836,6 +837,7 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(studioHtml).toContain('value="lorcana"');
     expect(studioHtml).toContain('value="riftbound"');
     expect(studioHtml).toContain('value="onepiece"');
+    expect(studioHtml).toContain("One Piece · 5,880 cards");
     expect(studioHtml).toContain('value="yugioh"');
     expect(studioHtml).toContain("Know the decks? Paste a list to sharpen matching");
     expect(studioHtml).toContain('id="decklist-boost-input"');
@@ -972,14 +974,23 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(studioWorkerTs).toContain("buildHostedZip");
     expect(studioWorkerTs).toContain("hostedZipDone");
     expect(studioWorkerTs).toContain("hostedZipError");
+    expect(studioWorkerTs).toContain("cdn.kenbunshoku.com");
+    expect(studioWorkerTs).toContain("cdn.duelsight.com");
+    expect(studioWorkerTs).toContain("6559a54e1a5aae57440b60dd542c310d7ff75661");
+    expect(studioTs).toContain("cdn.kenbunshoku.com");
+    expect(studioTs).toContain("cdn.duelsight.com");
+    expect(studioTs).toContain("5,880");
     const siteJsCheck = readFileSync(join(publicDir, "site.js"), "utf-8");
     expect(siteJsCheck).toContain("Open Pack Manager in Chrome and paste it, or pass it to tabletopcv serve.");
     expect(siteJsCheck).not.toContain("EXT_ID_STORE");
     expect(siteJsCheck).toContain("Object.hasOwn(PACK_DIRECTORY");
     expect(siteJsCheck).toContain("response?.ok === true");
-    expect(siteJsCheck).toContain("tabletopcv-demo-v024/resolve/de6086b95bb3ae8a9694f13c9f06a671f8488b65");
+    expect(siteJsCheck).toContain("tabletopcv-demo-v024/resolve/6559a54e1a5aae57440b60dd542c310d7ff75661");
+    expect(siteJsCheck).not.toContain("toy-game");
+    expect(siteJsCheck).not.toContain("Names only");
     expect(siteJsCheck).toContain("54091");
     expect(siteJsCheck).toContain("19800");
+    expect(siteJsCheck).toContain("5880");
     expect(siteJsCheck).toContain("3515");
 
     // Verify every top-level page shares the unified 3-group footer and credits Bushiroad alongside Riot Games, Pokemon, Bandai, and Konami.

@@ -57,7 +57,7 @@ const REMOTE_GAMES: Readonly<Record<RemoteGameKey, { readonly label: string; rea
   pokemon: { label: "Pokémon TCG", countLabel: "19,800" },
   mtg: { label: "Magic: The Gathering", countLabel: "54,091" },
   lorcana: { label: "Disney Lorcana", countLabel: "3,515" },
-  onepiece: { label: "One Piece", countLabel: "5,316" },
+  onepiece: { label: "One Piece", countLabel: "5,880" },
   yugioh: { label: "Yu-Gi-Oh!", countLabel: "14,639" },
 };
 
@@ -78,6 +78,8 @@ const ALLOWED_ART_HOSTS: ReadonlySet<string> = new Set([
   "cards.scryfall.io",
   "assets.tcgdex.net",
   "cards.lorcast.io",
+  "cdn.kenbunshoku.com",
+  "cdn.duelsight.com",
 ]);
 
 const OPEN_LOCAL_FOLDER_VALUE = "open-local-folder";
