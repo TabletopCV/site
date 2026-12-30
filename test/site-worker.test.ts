@@ -451,6 +451,385 @@ describe("tabletop.cv Cloudflare Worker", () => {
     expect(oobRes.status).toBe(416);
     expect(oobRes.headers.get("Content-Range")).toBe("bytes */16");
   });
+
+  it("exposes Range CORS headers on /packs/toy/* preflight, GET, and HEAD responses", async () => {
+    const assets = makeMemoryAssets({
+      "/packs/toy/spatial.bin": { body: new Uint8Array(128).fill(7), contentType: "application/octet-stream" },
+    });
+    const { ctx } = makeCtx();
+
+    const preflight = await handleRequest(
+      new Request("https://tabletop.cv/packs/toy/spatial.bin", {
+        method: "OPTIONS",
+        headers: { "Access-Control-Request-Headers": "range" },
+      }),
+      { ASSETS: assets },
+      ctx,
+    );
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("Access-Control-Allow-Headers")).toContain("Range");
+    const preflightExpose = preflight.headers.get("Access-Control-Expose-Headers") ?? "";
+    expect(preflightExpose).toContain("Content-Range");
+    expect(preflightExpose).toContain("Content-Length");
+    expect(preflightExpose).toContain("Accept-Ranges");
+
+    for (const method of ["GET", "HEAD"] as const) {
+      const res = await handleRequest(
+        new Request("https://tabletop.cv/packs/toy/spatial.bin", {
+          method,
+          headers: { Range: "bytes=0-63" },
+        }),
+        { ASSETS: assets },
+        ctx,
+      );
+      expect(res.status, method).toBe(200);
+      const expose = res.headers.get("Access-Control-Expose-Headers") ?? "";
+      expect(expose, method).toContain("Content-Range");
+      expect(expose, method).toContain("Content-Length");
+      expect(expose, method).toContain("Accept-Ranges");
+    }
+  });
+
+  it("validates If-Range headers, checks malformed Range and HEAD fallback status, and stream-slices video ranges without full buffering", async () => {
+    const payload = new TextEncoder().encode("0123456789abcdef");
+    const etag = '"v1-strong"';
+    const lastModified = "Wed, 21 Oct 2015 07:28:00 GMT";
+    const assets: AssetsBinding = {
+      async fetch(): Promise<Response> {
+        return new Response(new Uint8Array(payload), {
+          status: 200,
+          headers: {
+            "Content-Type": "video/mp4",
+            ETag: etag,
+            "Last-Modified": lastModified,
+          },
+        });
+      },
+    };
+    const { ctx } = makeCtx();
+
+    // Stale ETag mismatch returns 200 full body.
+    const staleEtag = await handleRequest(
+      new Request("https://tabletop.cv/media/clip.mp4", {
+        headers: { Range: "bytes=4-9", "If-Range": '"stale"' },
+      }),
+      { ASSETS: assets },
+      ctx,
+    );
+    expect(staleEtag.status).toBe(200);
+    expect(await staleEtag.text()).toBe("0123456789abcdef");
+
+    // Weak ETag fails strong comparison and returns 200 full body.
+    const weakEtag = await handleRequest(
+      new Request("https://tabletop.cv/media/clip.mp4", {
+        headers: { Range: "bytes=4-9", "If-Range": 'W/"v1-strong"' },
+      }),
+      { ASSETS: assets },
+      ctx,
+    );
+    expect(weakEtag.status).toBe(200);
+    expect(await weakEtag.text()).toBe("0123456789abcdef");
+
+    // Matching strong ETag serves 206 partial slice.
+    const matchEtag = await handleRequest(
+      new Request("https://tabletop.cv/media/clip.mp4", {
+        headers: { Range: "bytes=4-9", "If-Range": etag },
+      }),
+      { ASSETS: assets },
+      ctx,
+    );
+    expect(matchEtag.status).toBe(206);
+    expect(await matchEtag.text()).toBe("456789");
+
+    // Matching HTTP-date Last-Modified serves 206; older HTTP-date serves 200.
+    const matchDate = await handleRequest(
+      new Request("https://tabletop.cv/media/clip.mp4", {
+        headers: { Range: "bytes=0-3", "If-Range": lastModified },
+      }),
+      { ASSETS: assets },
+      ctx,
+    );
+    expect(matchDate.status).toBe(206);
+    expect(await matchDate.text()).toBe("0123");
+
+    const staleDate = await handleRequest(
+      new Request("https://tabletop.cv/media/clip.mp4", {
+        headers: { Range: "bytes=0-3", "If-Range": "Tue, 20 Oct 2015 07:28:00 GMT" },
+      }),
+      { ASSETS: assets },
+      ctx,
+    );
+    expect(staleDate.status).toBe(200);
+    expect(await staleDate.text()).toBe("0123456789abcdef");
+
+    // Malformed Range returns 200 full body cleanly without reading prematurely.
+    const malformed = await handleRequest(
+      new Request("https://tabletop.cv/media/clip.mp4", {
+        headers: { Range: "bytes=abc-def" },
+      }),
+      { ASSETS: assets },
+      ctx,
+    );
+    expect(malformed.status).toBe(200);
+    expect(await malformed.text()).toBe("0123456789abcdef");
+
+    // HEAD fallback returning 206 instead of 200 must not treat partial bytes as a full asset.
+    const partialHeadFallback: AssetsBinding = {
+      async fetch(input: Request | URL | string): Promise<Response> {
+        const req = input instanceof Request ? input : new Request(String(input));
+        if (req.method === "HEAD") {
+          return new Response(null, { status: 200, headers: { "Content-Type": "video/mp4", "Content-Length": "16" } });
+        }
+        return new Response("0123", {
+          status: 206,
+          headers: { "Content-Type": "video/mp4", "Content-Range": "bytes 0-3/16", "Content-Length": "4" },
+        });
+      },
+    };
+    const headBadFallback = await handleRequest(
+      new Request("https://tabletop.cv/media/clip.mp4", {
+        method: "HEAD",
+        headers: { Range: "bytes=4-7" },
+      }),
+      { ASSETS: partialHeadFallback },
+      ctx,
+    );
+    expect(headBadFallback.status).not.toBe(206);
+
+    // Stream-slicing cancels the upstream video stream once the end byte is emitted.
+    let pulledBytes = 0;
+    let cancelled = false;
+    const totalBytes = 1024;
+    const chunkSize = 64;
+    const streamingAssets: AssetsBinding = {
+      async fetch(): Promise<Response> {
+        let offset = 0;
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (offset >= totalBytes) {
+              controller.close();
+              return;
+            }
+            const chunk = new Uint8Array(chunkSize);
+            for (let i = 0; i < chunkSize; i += 1) chunk[i] = (offset + i) & 0xff;
+            offset += chunkSize;
+            pulledBytes += chunkSize;
+            controller.enqueue(chunk);
+          },
+          cancel() {
+            cancelled = true;
+          },
+        });
+        return new Response(body, {
+          status: 200,
+          headers: { "Content-Type": "video/mp4", "Content-Length": String(totalBytes) },
+        });
+      },
+    };
+    const sliceRes = await handleRequest(
+      new Request("https://tabletop.cv/media/large.mp4", {
+        headers: { Range: "bytes=64-127" },
+      }),
+      { ASSETS: streamingAssets },
+      ctx,
+    );
+    expect(sliceRes.status).toBe(206);
+    expect(sliceRes.headers.get("Content-Range")).toBe("bytes 64-127/1024");
+    expect(sliceRes.headers.get("Content-Length")).toBe("64");
+    const sliceBytes = new Uint8Array(await sliceRes.arrayBuffer());
+    expect(sliceBytes.byteLength).toBe(64);
+    expect(sliceBytes[0]).toBe(64);
+    expect(sliceBytes[63]).toBe(127);
+    expect(cancelled).toBe(true);
+    expect(pulledBytes).toBeLessThan(totalBytes);
+
+    // Empty If-Range header is a mismatch and returns 200 full body.
+    const emptyIfRange = await handleRequest(
+      new Request("https://tabletop.cv/media/clip.mp4", {
+        headers: { Range: "bytes=0-3", "If-Range": "" },
+      }),
+      { ASSETS: assets },
+      ctx,
+    );
+    expect(emptyIfRange.status).toBe(200);
+    expect(await emptyIfRange.text()).toBe("0123456789abcdef");
+
+    // Single-byte range bytes=0-0 returns 206 with 1 byte.
+    const singleByte = await handleRequest(
+      new Request("https://tabletop.cv/media/clip.mp4", {
+        headers: { Range: "bytes=0-0" },
+      }),
+      { ASSETS: assets },
+      ctx,
+    );
+    expect(singleByte.status).toBe(206);
+    expect(singleByte.headers.get("Content-Range")).toBe("bytes 0-0/16");
+    expect(singleByte.headers.get("Content-Length")).toBe("1");
+    expect(await singleByte.text()).toBe("0");
+
+    // Zero suffix range bytes=-0 returns 416 Range Not Satisfiable.
+    const zeroSuffix = await handleRequest(
+      new Request("https://tabletop.cv/media/clip.mp4", {
+        headers: { Range: "bytes=-0" },
+      }),
+      { ASSETS: assets },
+      ctx,
+    );
+    expect(zeroSuffix.status).toBe(416);
+    expect(zeroSuffix.headers.get("Content-Range")).toBe("bytes */16");
+
+    // Huge numeric suffix range clamps to the full representation per RFC 9110 section 14.1.2.
+    const hugeSuffix = await handleRequest(
+      new Request("https://tabletop.cv/media/clip.mp4", {
+        headers: { Range: "bytes=-99999999999999999999" },
+      }),
+      { ASSETS: assets },
+      ctx,
+    );
+    expect(hugeSuffix.status).toBe(206);
+    expect(hugeSuffix.headers.get("Content-Range")).toBe("bytes 0-15/16");
+    expect(hugeSuffix.headers.get("Content-Length")).toBe("16");
+    expect(await hugeSuffix.text()).toBe("0123456789abcdef");
+
+    // Missing Content-Length on HEAD and GET still serves accurate 206 and 416 ranges.
+    const noLengthAssets: AssetsBinding = {
+      async fetch(input: Request | URL | string): Promise<Response> {
+        const req = input instanceof Request ? input : new Request(String(input));
+        if (req.method === "HEAD") {
+          return new Response(null, { status: 200, headers: { "Content-Type": "video/mp4" } });
+        }
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array(payload));
+            controller.close();
+          },
+        });
+        return new Response(body, { status: 200, headers: { "Content-Type": "video/mp4" } });
+      },
+    };
+    const noLenHead = await handleRequest(
+      new Request("https://tabletop.cv/media/clip.mp4", {
+        method: "HEAD",
+        headers: { Range: "bytes=2-5" },
+      }),
+      { ASSETS: noLengthAssets },
+      ctx,
+    );
+    expect(noLenHead.status).toBe(206);
+    expect(noLenHead.headers.get("Content-Range")).toBe("bytes 2-5/16");
+    expect(noLenHead.headers.get("Content-Length")).toBe("4");
+    expect(await noLenHead.text()).toBe("");
+
+    const noLenGet = await handleRequest(
+      new Request("https://tabletop.cv/media/clip.mp4", {
+        headers: { Range: "bytes=2-5" },
+      }),
+      { ASSETS: noLengthAssets },
+      ctx,
+    );
+    expect(noLenGet.status).toBe(206);
+    expect(noLenGet.headers.get("Content-Range")).toBe("bytes 2-5/16");
+    expect(noLenGet.headers.get("Content-Length")).toBe("4");
+    expect(await noLenGet.text()).toBe("2345");
+  });
+
+  it("hardens chunked WASM serving against prototype lookups, client disconnects, length mismatches, and preview indexing", async () => {
+    const part0 = new Uint8Array([1, 2, 3, 4]);
+    const manifest = {
+      "/lib/test.wasm": {
+        contentType: "application/wasm",
+        totalBytes: 4,
+        sha256: createHash("sha256").update(part0).digest("hex"),
+        parts: ["/_chunks/test.part0"],
+      },
+    };
+
+    // Prototype property names like constructor/toString must never match manifest entries.
+    const protoAssets = makeMemoryAssets({
+      "/_chunks/manifest.json": { body: JSON.stringify(manifest), contentType: "application/json" },
+    });
+    const { ctx: protoCtx } = makeCtx();
+    const protoRes = await handleRequest(
+      new Request("https://tabletop.cv/constructor.wasm"),
+      { ASSETS: protoAssets },
+      protoCtx,
+    );
+    expect(protoRes.status).toBe(404);
+
+    // Non-canonical preview hosts receive X-Robots-Tag: noindex, nofollow on chunked WASM.
+    const previewAssets = makeMemoryAssets({
+      "/_chunks/manifest.json": { body: JSON.stringify(manifest), contentType: "application/json" },
+      "/_chunks/test.part0": { body: part0, contentType: "application/octet-stream" },
+    });
+    const { ctx: prevCtx, flush: prevFlush } = makeCtx();
+    const prevRes = await handleRequest(
+      new Request("https://preview-abc.tabletop.cv/lib/test.wasm"),
+      { ASSETS: previewAssets },
+      prevCtx,
+    );
+    expect(prevRes.status).toBe(200);
+    expect(prevRes.headers.get("X-Robots-Tag")).toBe("noindex, nofollow");
+    await prevRes.arrayBuffer();
+    await prevFlush();
+
+    // Streamed byte count mismatch aborts the response stream.
+    const mismatchManifest = {
+      "/lib/mismatch.wasm": {
+        contentType: "application/wasm",
+        totalBytes: 99,
+        sha256: createHash("sha256").update(part0).digest("hex"),
+        parts: ["/_chunks/test.part0"],
+      },
+    };
+    const mismatchAssets = makeMemoryAssets({
+      "/_chunks/manifest.json": { body: JSON.stringify(mismatchManifest), contentType: "application/json" },
+      "/_chunks/test.part0": { body: part0, contentType: "application/octet-stream" },
+    });
+    const { ctx: mmCtx, flush: mmFlush } = makeCtx();
+    const mmRes = await handleRequest(
+      new Request("https://tabletop.cv/lib/mismatch.wasm"),
+      { ASSETS: mismatchAssets },
+      mmCtx,
+    );
+    await expect(mmRes.arrayBuffer()).rejects.toThrow(/size|byte|length/i);
+    await mmFlush();
+
+    // Client disconnect cancels the upstream chunk reader cleanly.
+    let upstreamCancelled = false;
+    const slowChunkAssets: AssetsBinding = {
+      async fetch(input: Request | URL | string): Promise<Response> {
+        const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+        if (url.pathname === "/_chunks/manifest.json") {
+          return new Response(JSON.stringify(manifest), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        let reads = 0;
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            reads += 1;
+            if (reads === 1) controller.enqueue(new Uint8Array([1, 2]));
+            else if (reads === 2) controller.enqueue(new Uint8Array([3, 4]));
+            else controller.close();
+          },
+          cancel() {
+            upstreamCancelled = true;
+          },
+        });
+        return new Response(body, { status: 200, headers: { "Content-Type": "application/octet-stream" } });
+      },
+    };
+    const { ctx: discCtx, flush: discFlush } = makeCtx();
+    const discRes = await handleRequest(
+      new Request("https://tabletop.cv/lib/test.wasm"),
+      { ASSETS: slowChunkAssets },
+      discCtx,
+    );
+    await discRes.body?.cancel("client disconnected");
+    await discFlush();
+    expect(upstreamCancelled).toBe(true);
+  });
 });
 
 describe("tabletop.cv brand system, landing page & build guardrails", () => {

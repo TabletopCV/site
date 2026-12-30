@@ -120,8 +120,12 @@ interface ByteRange {
   readonly end: number;
 }
 
-function parseSingleByteRange(header: string, totalBytes: number): ByteRange | "unsatisfiable" | null {
-  if (totalBytes <= 0) return "unsatisfiable";
+type RangeSyntax =
+  | { readonly kind: "suffix"; readonly suffix: number }
+  | { readonly kind: "open"; readonly start: number }
+  | { readonly kind: "closed"; readonly start: number; readonly end: number };
+
+function parseRangeSyntax(header: string): RangeSyntax | "unsatisfiable" | null {
   const trimmed = header.trim();
   if (!trimmed.toLowerCase().startsWith("bytes=")) return null;
   const spec = trimmed.slice(6).trim();
@@ -133,22 +137,155 @@ function parseSingleByteRange(header: string, totalBytes: number): ByteRange | "
 
   if (startRaw === "") {
     if (!/^\d+$/.test(endRaw)) return null;
-    const suffix = Number.parseInt(endRaw, 10);
-    if (!(suffix > 0)) return "unsatisfiable";
-    const start = Math.max(0, totalBytes - suffix);
-    return { start, end: totalBytes - 1 };
+    if (/^0+$/.test(endRaw)) return "unsatisfiable";
+    const parsed = Number.parseInt(endRaw, 10);
+    // Clamp arbitrarily large numeric suffixes to the full representation per RFC 9110 section 14.1.2.
+    const suffix = Number.isSafeInteger(parsed) ? parsed : Number.MAX_SAFE_INTEGER;
+    return { kind: "suffix", suffix };
   }
 
   if (!/^\d+$/.test(startRaw)) return null;
   const start = Number.parseInt(startRaw, 10);
-  if (start >= totalBytes) return "unsatisfiable";
-  if (endRaw === "") {
-    return { start, end: totalBytes - 1 };
-  }
+  if (!Number.isSafeInteger(start) || start < 0) return "unsatisfiable";
+  if (endRaw === "") return { kind: "open", start };
   if (!/^\d+$/.test(endRaw)) return null;
-  const end = Math.min(totalBytes - 1, Number.parseInt(endRaw, 10));
-  if (end < start) return "unsatisfiable";
-  return { start, end };
+  const end = Number.parseInt(endRaw, 10);
+  if (!Number.isSafeInteger(end) || end < start) return "unsatisfiable";
+  return { kind: "closed", start, end };
+}
+
+function resolveByteRange(syntax: RangeSyntax, totalBytes: number): ByteRange | "unsatisfiable" {
+  if (totalBytes <= 0) return "unsatisfiable";
+  if (syntax.kind === "suffix") {
+    return { start: Math.max(0, totalBytes - syntax.suffix), end: totalBytes - 1 };
+  }
+  if (syntax.start >= totalBytes) return "unsatisfiable";
+  if (syntax.kind === "open") {
+    return { start: syntax.start, end: totalBytes - 1 };
+  }
+  return { start: syntax.start, end: Math.min(totalBytes - 1, syntax.end) };
+}
+
+function parseContentLength(headers: Headers): number | null {
+  const raw = headers.get("content-length");
+  if (raw === null) return null;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const n = Number.parseInt(trimmed, 10);
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+
+function normalizeStrongEtag(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith("W/") || trimmed.startsWith("w/")) return null;
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+    return trimmed;
+  }
+  return null;
+}
+
+function matchesIfRange(ifRangeHeader: string | null, headers: Headers): boolean {
+  if (ifRangeHeader === null) return true;
+  const candidate = ifRangeHeader.trim();
+  if (!candidate) return false;
+  if (candidate.startsWith('"') || candidate.startsWith("W/") || candidate.startsWith("w/")) {
+    const reqTag = normalizeStrongEtag(candidate);
+    const resTag = normalizeStrongEtag(headers.get("etag") ?? "");
+    return reqTag !== null && resTag !== null && reqTag === resTag;
+  }
+  const lastModRaw = headers.get("last-modified");
+  if (!lastModRaw) return false;
+  const reqMs = Date.parse(candidate);
+  const resMs = Date.parse(lastModRaw);
+  return Number.isFinite(reqMs) && Number.isFinite(resMs) && reqMs === resMs;
+}
+
+function streamByteRange(body: ReadableStream<Uint8Array>, start: number, end: number): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  let pos = 0;
+  let finished = false;
+  const closeReader = async (reason?: unknown) => {
+    if (finished) return;
+    finished = true;
+    try {
+      await reader.cancel(reason);
+    } catch {
+      // Upstream already closed or errored.
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // Lock already released.
+      }
+    }
+  };
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        while (!finished) {
+          const { done, value } = await reader.read();
+          if (done) {
+            finished = true;
+            try {
+              reader.releaseLock();
+            } catch {
+              // Ignore release errors.
+            }
+            controller.close();
+            return;
+          }
+          if (!value || value.byteLength === 0) continue;
+          const chunkStart = pos;
+          const chunkEnd = pos + value.byteLength;
+          pos = chunkEnd;
+          if (chunkEnd <= start) continue;
+          const sliceStart = Math.max(0, start - chunkStart);
+          const sliceEnd = Math.min(value.byteLength, end + 1 - chunkStart);
+          if (sliceEnd > sliceStart) {
+            controller.enqueue(value.subarray(sliceStart, sliceEnd));
+          }
+          if (pos > end) {
+            await closeReader("range end reached");
+            controller.close();
+            return;
+          }
+          if (sliceEnd > sliceStart) return;
+        }
+      } catch (err) {
+        await closeReader(err);
+        controller.error(err);
+      }
+    },
+    async cancel(reason) {
+      await closeReader(reason);
+    },
+  });
+}
+
+function withRangeHeaders(response: Response): Response {
+  const headers = new Headers(response.headers);
+  headers.set("Accept-Ranges", "bytes");
+  headers.set("Vary", "Range");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+async function countStreamBytes(body: ReadableStream<Uint8Array>): Promise<number> {
+  const reader = body.getReader();
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) total += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return total;
 }
 
 async function applyVideoRangeSupport(
@@ -165,39 +302,83 @@ async function applyVideoRangeSupport(
   }
   const rangeHeader = request.headers.get("range");
   if (!rangeHeader) {
-    const headers = new Headers(assetResponse.headers);
-    headers.set("Accept-Ranges", "bytes");
-    headers.set("Vary", "Range");
-    return new Response(assetResponse.body, {
-      status: assetResponse.status,
-      statusText: assetResponse.statusText,
-      headers,
-    });
+    return withRangeHeaders(assetResponse);
+  }
+  // Check If-Range validator and Range syntax before reading any response bytes.
+  if (!matchesIfRange(request.headers.get("if-range"), assetResponse.headers)) {
+    return withRangeHeaders(assetResponse);
+  }
+  const syntax = parseRangeSyntax(rangeHeader);
+  if (syntax === null) {
+    return withRangeHeaders(assetResponse);
   }
 
   // Workers Static Assets can return 200 without Range slicing on cached video files, and returns
-  // an empty body for HEAD requests. Fetch the full GET representation when needed so both GET
-  // and HEAD Range requests compute the exact byte length and 206 slice cleanly.
+  // an empty body for HEAD requests. Fetch the full GET representation when needed so HEAD Range
+  // requests compute the exact byte length and 206 slice cleanly.
   const sourceRes =
     request.method === "HEAD"
       ? await assets.fetch(new Request(request.url, { method: "GET" }))
       : assetResponse;
-  if (!sourceRes.ok) {
-    return assetResponse;
+  if (sourceRes.status !== 200) {
+    if (request.method === "HEAD" && sourceRes.body) {
+      await sourceRes.body.cancel().catch(() => undefined);
+    }
+    return withRangeHeaders(assetResponse);
   }
-  const fullBytes = new Uint8Array(await sourceRes.arrayBuffer());
-  const parsed = parseSingleByteRange(rangeHeader, fullBytes.byteLength);
-  if (parsed === null) {
+
+  const declaredTotal = parseContentLength(sourceRes.headers);
+  if (declaredTotal !== null && (request.method === "HEAD" || sourceRes.body !== null)) {
+    if (request.method === "HEAD" && sourceRes.body) {
+      await sourceRes.body.cancel().catch(() => undefined);
+    }
+    const parsed = syntax === "unsatisfiable" ? "unsatisfiable" : resolveByteRange(syntax, declaredTotal);
+    if (parsed === "unsatisfiable") {
+      if (request.method !== "HEAD" && sourceRes.body) {
+        await sourceRes.body.cancel().catch(() => undefined);
+      }
+      const headers = new Headers(sourceRes.headers);
+      headers.delete("Content-Length");
+      headers.set("Accept-Ranges", "bytes");
+      headers.set("Vary", "Range");
+      headers.set("Content-Range", `bytes */${declaredTotal}`);
+      return new Response(null, {
+        status: 416,
+        statusText: "Range Not Satisfiable",
+        headers,
+      });
+    }
+    const sliceLength = parsed.end - parsed.start + 1;
     const headers = new Headers(sourceRes.headers);
     headers.set("Accept-Ranges", "bytes");
     headers.set("Vary", "Range");
-    headers.set("Content-Length", String(fullBytes.byteLength));
-    return new Response(request.method === "HEAD" ? null : fullBytes, {
-      status: 200,
-      statusText: "OK",
-      headers,
-    });
+    headers.set("Content-Range", `bytes ${parsed.start}-${parsed.end}/${declaredTotal}`);
+    headers.set("Content-Length", String(sliceLength));
+    return new Response(
+      request.method === "HEAD" ? null : streamByteRange(sourceRes.body!, parsed.start, parsed.end),
+      { status: 206, statusText: "Partial Content", headers },
+    );
   }
+
+  // Fallback when Content-Length is missing from the upstream asset response.
+  if (request.method === "HEAD") {
+    const totalBytes = sourceRes.body ? await countStreamBytes(sourceRes.body) : 0;
+    const parsed = syntax === "unsatisfiable" ? "unsatisfiable" : resolveByteRange(syntax, totalBytes);
+    const headers = new Headers(sourceRes.headers);
+    headers.set("Accept-Ranges", "bytes");
+    headers.set("Vary", "Range");
+    if (parsed === "unsatisfiable") {
+      headers.delete("Content-Length");
+      headers.set("Content-Range", `bytes */${totalBytes}`);
+      return new Response(null, { status: 416, statusText: "Range Not Satisfiable", headers });
+    }
+    headers.set("Content-Range", `bytes ${parsed.start}-${parsed.end}/${totalBytes}`);
+    headers.set("Content-Length", String(parsed.end - parsed.start + 1));
+    return new Response(null, { status: 206, statusText: "Partial Content", headers });
+  }
+
+  const fullBytes = new Uint8Array(await sourceRes.arrayBuffer());
+  const parsed = syntax === "unsatisfiable" ? "unsatisfiable" : resolveByteRange(syntax, fullBytes.byteLength);
   if (parsed === "unsatisfiable") {
     const headers = new Headers(sourceRes.headers);
     headers.delete("Content-Length");
@@ -217,7 +398,7 @@ async function applyVideoRangeSupport(
   headers.set("Vary", "Range");
   headers.set("Content-Range", `bytes ${parsed.start}-${parsed.end}/${fullBytes.byteLength}`);
   headers.set("Content-Length", String(slice.byteLength));
-  return new Response(request.method === "HEAD" ? null : slice, {
+  return new Response(slice, {
     status: 206,
     statusText: "Partial Content",
     headers,
@@ -242,6 +423,7 @@ function withSecurityHeaders(response: Response, pathname: string, hostname: str
   if (isPublicPackPath(pathname)) {
     headers.set("Access-Control-Allow-Origin", "*");
     headers.set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+    headers.set("Access-Control-Expose-Headers", "Content-Range, Content-Length, Accept-Ranges");
     headers.set("Cross-Origin-Resource-Policy", "cross-origin");
   }
 
@@ -291,6 +473,7 @@ async function serveChunkedAsset(
   entry: ChunkManifestEntry,
   method: string,
   origin: string,
+  hostname: string,
   assets: AssetsBinding,
   ctx: WorkerExecutionContext,
 ): Promise<Response> {
@@ -303,6 +486,9 @@ async function serveChunkedAsset(
     "Referrer-Policy": "no-referrer",
     "Cross-Origin-Resource-Policy": "same-origin",
   });
+  if (hostname.toLowerCase() !== CANONICAL_HOST) {
+    headers.set("X-Robots-Tag", "noindex, nofollow");
+  }
 
   if (method === "HEAD") {
     return new Response(null, { status: 200, headers });
@@ -311,21 +497,71 @@ async function serveChunkedAsset(
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
   const pipeAll = (async () => {
     const writer = writable.getWriter();
+    let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let clientClosed = false;
+    let writtenBytes = 0;
+    const onClosed = () => {
+      clientClosed = true;
+      if (activeReader) {
+        void activeReader.cancel("client disconnected").catch(() => undefined);
+      }
+    };
+    writer.closed.then(onClosed, onClosed);
     try {
       for (const partPath of entry.parts) {
+        if (clientClosed) return;
         const partRes = await assets.fetch(new URL(partPath, origin).href);
         if (!partRes.ok || !partRes.body) {
           throw new Error(`Missing chunk ${partPath} (HTTP ${partRes.status})`);
         }
-        const reader = partRes.body.getReader();
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value) await writer.write(value);
+        if (clientClosed) {
+          await partRes.body.cancel("client disconnected").catch(() => undefined);
+          return;
         }
+        const reader = partRes.body.getReader();
+        activeReader = reader;
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (clientClosed) {
+              await reader.cancel("client disconnected").catch(() => undefined);
+              return;
+            }
+            if (value) {
+              writtenBytes += value.byteLength;
+              if (writtenBytes > entry.totalBytes) {
+                throw new Error(`Chunked asset byte length exceeded expected ${entry.totalBytes}`);
+              }
+              await writer.write(value);
+            }
+          }
+        } catch (readErr) {
+          await reader.cancel(readErr).catch(() => undefined);
+          throw readErr;
+        } finally {
+          if (activeReader === reader) activeReader = null;
+          try {
+            reader.releaseLock();
+          } catch {
+            // Lock already released.
+          }
+        }
+      }
+      if (writtenBytes !== entry.totalBytes) {
+        throw new Error(`Chunked asset byte length mismatch: wrote ${writtenBytes}, expected ${entry.totalBytes}`);
       }
       await writer.close();
     } catch (error) {
+      if (activeReader) {
+        await activeReader.cancel(error).catch(() => undefined);
+        try {
+          activeReader.releaseLock();
+        } catch {
+          // Lock already released.
+        }
+        activeReader = null;
+      }
       try {
         await writer.abort(error);
       } catch {
@@ -390,6 +626,8 @@ export async function handleRequest(
       headers: {
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+        "Access-Control-Allow-Headers": "Range",
+        "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges",
         "Access-Control-Max-Age": "86400",
         "Cross-Origin-Resource-Policy": "cross-origin",
         "X-Content-Type-Options": "nosniff",
@@ -400,9 +638,9 @@ export async function handleRequest(
   // 3. Stream reassembled >25 MiB ONNX Runtime WebGPU/WASM binaries from chunked static assets.
   if ((request.method === "GET" || request.method === "HEAD") && url.pathname.endsWith(".wasm")) {
     const manifest = await readChunkManifest(env.ASSETS, url.origin);
-    const entry = manifest?.[url.pathname];
+    const entry = manifest && Object.hasOwn(manifest, url.pathname) ? manifest[url.pathname] : undefined;
     if (entry) {
-      return serveChunkedAsset(entry, request.method, url.origin, env.ASSETS, ctx);
+      return serveChunkedAsset(entry, request.method, url.origin, url.hostname, env.ASSETS, ctx);
     }
   }
 

@@ -4,6 +4,7 @@
 import {
   buildZipBytes,
   type CardAppearance,
+  externalIdsError,
   type PackArtTemplate,
   type PackManifestV1,
   type Point,
@@ -870,4 +871,611 @@ export function buildHostedPackZipFromLocal(input: BuildHostedPackZipInput): Bui
   ]);
 
   return { ok: true, manifestUrl, zipBytes };
+}
+
+export type ByteProgressCb = (loadedBytes: number, totalBytes: number) => void;
+
+export interface SharedInFlightCallbacks {
+  readonly onProgress?: (text: string) => void;
+  readonly onBytes?: ByteProgressCb;
+  readonly signal?: AbortSignal;
+}
+
+interface SharedWaiter<V> {
+  readonly onProgress?: (text: string) => void;
+  readonly onBytes?: ByteProgressCb;
+  readonly resolve: (value: V) => void;
+  readonly reject: (err: unknown) => void;
+  cleanup: () => void;
+}
+
+interface SharedEntry<V> {
+  readonly controller: AbortController;
+  readonly waiters: Set<SharedWaiter<V>>;
+  lastProgress: string | null;
+  lastBytes: readonly [number, number] | null;
+  settled: boolean;
+}
+
+function makeAbortError(message = "Aborted"): DOMException {
+  return new DOMException(message, "AbortError");
+}
+
+/**
+ * Deduplicate concurrent async tasks by key while isolating each caller's AbortSignal and
+ * fanning out progress and byte callbacks to every active waiter. The underlying task is
+ * aborted only when the last active waiter aborts or `abortAll()` is called.
+ */
+export class SharedInFlight<K, V> {
+  private readonly entries = new Map<K, SharedEntry<V>>();
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  acquire(
+    key: K,
+    start: (
+      signal: AbortSignal,
+      onProgress: (text: string) => void,
+      onBytes: ByteProgressCb,
+    ) => Promise<V>,
+    opts: SharedInFlightCallbacks = {},
+  ): Promise<V> {
+    if (opts.signal?.aborted) {
+      return Promise.reject(makeAbortError());
+    }
+
+    let entry = this.entries.get(key);
+    if (!entry) {
+      const created: SharedEntry<V> = {
+        controller: new AbortController(),
+        waiters: new Set(),
+        lastProgress: null,
+        lastBytes: null,
+        settled: false,
+      };
+      this.entries.set(key, created);
+      entry = created;
+
+      const emitProgress = (text: string) => {
+        if (created.settled) return;
+        created.lastProgress = text;
+        for (const w of [...created.waiters]) {
+          try {
+            w.onProgress?.(text);
+          } catch {
+            // Isolate waiter callback errors from sibling waiters and task settlement.
+          }
+        }
+      };
+      const emitBytes: ByteProgressCb = (loadedBytes, totalBytes) => {
+        if (created.settled) return;
+        created.lastBytes = [loadedBytes, totalBytes];
+        for (const w of [...created.waiters]) {
+          try {
+            w.onBytes?.(loadedBytes, totalBytes);
+          } catch {
+            // Isolate waiter callback errors from sibling waiters and task settlement.
+          }
+        }
+      };
+
+      let p: Promise<V>;
+      try {
+        p = start(created.controller.signal, emitProgress, emitBytes);
+      } catch (syncErr) {
+        p = Promise.reject(syncErr);
+      }
+      void p.then(
+        (value) => {
+          created.settled = true;
+          if (this.entries.get(key) === created) this.entries.delete(key);
+          const active = [...created.waiters];
+          created.waiters.clear();
+          for (const w of active) {
+            w.cleanup();
+            w.resolve(value);
+          }
+        },
+        (err) => {
+          created.settled = true;
+          if (this.entries.get(key) === created) this.entries.delete(key);
+          const active = [...created.waiters];
+          created.waiters.clear();
+          for (const w of active) {
+            w.cleanup();
+            w.reject(err);
+          }
+        },
+      );
+    }
+
+    const activeEntry = entry;
+    return new Promise<V>((resolve, reject) => {
+      const waiter: SharedWaiter<V> = {
+        onProgress: opts.onProgress,
+        onBytes: opts.onBytes,
+        resolve,
+        reject,
+        cleanup: () => undefined,
+      };
+      const signal = opts.signal;
+      if (signal) {
+        const onAbort = () => {
+          if (!activeEntry.waiters.delete(waiter)) return;
+          waiter.cleanup();
+          reject(makeAbortError());
+          if (activeEntry.waiters.size === 0 && !activeEntry.settled) {
+            activeEntry.settled = true;
+            if (this.entries.get(key) === activeEntry) {
+              this.entries.delete(key);
+            }
+            activeEntry.controller.abort();
+          }
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        waiter.cleanup = () => signal.removeEventListener("abort", onAbort);
+      }
+      activeEntry.waiters.add(waiter);
+      if (activeEntry.lastProgress !== null) {
+        try {
+          waiter.onProgress?.(activeEntry.lastProgress);
+        } catch {
+          // Do not let a throwing replay callback leak a waiter or its abort listener.
+        }
+      }
+      if (activeEntry.lastBytes !== null) {
+        try {
+          waiter.onBytes?.(activeEntry.lastBytes[0], activeEntry.lastBytes[1]);
+        } catch {
+          // Do not let a throwing replay callback leak a waiter or its abort listener.
+        }
+      }
+    });
+  }
+
+  abortAll(): void {
+    const snapshot = [...this.entries.values()];
+    this.entries.clear();
+    for (const entry of snapshot) {
+      if (entry.settled) continue;
+      entry.settled = true;
+      const waiters = [...entry.waiters];
+      entry.waiters.clear();
+      entry.controller.abort();
+      for (const w of waiters) {
+        w.cleanup();
+        w.reject(makeAbortError());
+      }
+    }
+  }
+}
+
+export interface CappedAbortableFetchHandle {
+  readonly fetchFn: typeof fetch;
+  finishOpen(): void;
+}
+
+/**
+ * Wrap `baseFetch` for `LazyRangeSpatialIndex.open`:
+ * - Links `openSignal` to every request performed while `open()` is active (so cancelling
+ *   or switching games aborts immediately instead of waiting for the library's 15 s timeout).
+ * - Rejects declared or streamed bodies exceeding `maxBytes` before buffering a 200 OK fallback.
+ */
+export function createCappedAbortableFetch(
+  baseFetch: typeof fetch,
+  maxBytes: number,
+  openSignal: AbortSignal,
+): CappedAbortableFetchHandle {
+  let openActive = true;
+
+  const fetchFn: typeof fetch = async (input, init) => {
+    const activeOpenSignal = openActive ? openSignal : undefined;
+    if (activeOpenSignal?.aborted) {
+      throw makeAbortError("Spatial index request aborted");
+    }
+
+    const reqController = new AbortController();
+    const linkSignal = (sig: AbortSignal | null | undefined): (() => void) => {
+      if (!sig) return () => undefined;
+      if (sig.aborted) {
+        reqController.abort(sig.reason);
+        return () => undefined;
+      }
+      const onAbort = () => reqController.abort(sig.reason);
+      sig.addEventListener("abort", onAbort, { once: true });
+      return () => sig.removeEventListener("abort", onAbort);
+    };
+    const unlinkOpen = linkSignal(activeOpenSignal);
+    const unlinkInit = linkSignal(init?.signal);
+
+    let resp: Response;
+    try {
+      resp = await baseFetch(input, { ...init, signal: reqController.signal });
+    } catch (err) {
+      unlinkOpen();
+      unlinkInit();
+      throw err;
+    }
+
+    const rawCl = resp.headers.get("content-length");
+    if (rawCl !== null) {
+      const parsedCl = Number.parseInt(rawCl.trim(), 10);
+      if (Number.isFinite(parsedCl) && parsedCl > maxBytes) {
+        unlinkOpen();
+        unlinkInit();
+        await resp.body?.cancel().catch(() => undefined);
+        throw new Error(`Spatial index response declared ${parsedCl} bytes, exceeds limit ${maxBytes}`);
+      }
+    }
+
+    if (!resp.body || typeof resp.body.getReader !== "function") {
+      unlinkOpen();
+      unlinkInit();
+      return resp;
+    }
+
+    const reader = resp.body.getReader();
+    let total = 0;
+    let closed = false;
+    const onStreamAbort = () => {
+      void stopReader(reqController.signal.reason ?? makeAbortError("Spatial index request aborted"));
+    };
+    const cleanupLinks = () => {
+      reqController.signal.removeEventListener("abort", onStreamAbort);
+      unlinkOpen();
+      unlinkInit();
+    };
+    const stopReader = async (reason?: unknown) => {
+      if (closed) return;
+      closed = true;
+      cleanupLinks();
+      try {
+        await reader.cancel(reason);
+      } catch {
+        // Upstream stream already closed.
+      } finally {
+        try {
+          reader.releaseLock();
+        } catch {
+          // Lock already released.
+        }
+      }
+    };
+    if (reqController.signal.aborted) {
+      const abortErr = makeAbortError("Spatial index request aborted");
+      await stopReader(abortErr);
+      throw abortErr;
+    }
+    reqController.signal.addEventListener("abort", onStreamAbort, { once: true });
+
+    const cappedStream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          if (reqController.signal.aborted) {
+            const abortErr = makeAbortError("Spatial index request aborted");
+            await stopReader(abortErr);
+            controller.error(abortErr);
+            return;
+          }
+          const { done, value } = await reader.read();
+          if (reqController.signal.aborted) {
+            const abortErr = makeAbortError("Spatial index request aborted");
+            await stopReader(abortErr);
+            controller.error(abortErr);
+            return;
+          }
+          if (done) {
+            closed = true;
+            cleanupLinks();
+            try {
+              reader.releaseLock();
+            } catch {
+              // Ignore release errors.
+            }
+            controller.close();
+            return;
+          }
+          if (!value) return;
+          total += value.byteLength;
+          if (total > maxBytes) {
+            const limitErr = new Error(`Spatial index response exceeded limit ${maxBytes} bytes`);
+            await stopReader(limitErr);
+            controller.error(limitErr);
+            return;
+          }
+          controller.enqueue(value);
+        } catch (err) {
+          await stopReader(err);
+          controller.error(err);
+        }
+      },
+      async cancel(reason) {
+        await stopReader(reason);
+      },
+    });
+
+    return new Response(cappedStream, {
+      status: resp.status,
+      statusText: resp.statusText,
+      headers: resp.headers,
+    });
+  };
+
+  return {
+    fetchFn,
+    finishOpen() {
+      openActive = false;
+    },
+  };
+}
+
+export interface QueuedCardInput {
+  readonly filename: string;
+  id: string;
+  name: string;
+  externalIds?: Record<string, string>;
+}
+
+export interface GenericCatalogCard {
+  id?: string;
+  name?: string;
+  filename?: string;
+  image?: string;
+  file?: string;
+  set?: string;
+  number?: string;
+  collector_number?: string;
+  externalIds?: Record<string, unknown>;
+}
+
+export const CANONICAL_EXT_HEADERS: Readonly<Record<string, string>> = {
+  scryfall_id: "scryfallId",
+  scryfallid: "scryfallId",
+  oracle_id: "oracleId",
+  oracleid: "oracleId",
+  tcgplayer_id: "tcgplayerId",
+  tcgplayerid: "tcgplayerId",
+  ygoprodeck_id: "ygoprodeckId",
+  ygoprodeckid: "ygoprodeckId",
+  decklog_id: "decklogId",
+  decklogid: "decklogId",
+  tcgdex_id: "tcgdexId",
+  tcgdexid: "tcgdexId",
+  tcgdex_path: "tcgdexPath",
+  tcgdexpath: "tcgdexPath",
+  lorcast_id: "lorcastId",
+  lorcastid: "lorcastId",
+  riftsight_id: "riftsightId",
+  riftsightid: "riftsightId",
+  multiverse_id: "multiverseId",
+  multiverseid: "multiverseId",
+  limitless_id: "limitlessId",
+  limitlessid: "limitlessId",
+  cardmarket_id: "cardmarketId",
+  cardmarketid: "cardmarketId",
+};
+
+function deduplicateId(baseId: string, usedIds: Set<string>): string {
+  let candidate = baseId;
+  let suffix = 2;
+  while (usedIds.has(candidate.toLowerCase())) {
+    candidate = `${baseId}-${suffix}`;
+    suffix += 1;
+  }
+  usedIds.add(candidate.toLowerCase());
+  return candidate;
+}
+
+export function parseCsvRows(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (inQuotes) {
+      if (ch === '"' && text[i + 1] === '"') {
+        field += '"';
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      row.push(field.trim());
+      field = "";
+    } else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && text[i + 1] === "\n") i += 1;
+      row.push(field.trim());
+      field = "";
+      if (row.some((cell) => cell.length > 0)) rows.push(row);
+      row = [];
+    } else {
+      field += ch;
+    }
+  }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field.trim());
+    if (row.some((cell) => cell.length > 0)) rows.push(row);
+  }
+  return rows;
+}
+
+export function applyCsvCatalogToCards(queuedCards: QueuedCardInput[], rows: string[][]): number {
+  if (rows.length < 2) throw new Error("CSV needs a header row and at least one card row.");
+  const rawHeaders = rows[0]!.map((h) => h.trim());
+  const lowerHeaders = rawHeaders.map((h) => h.toLowerCase());
+  const idCol = lowerHeaders.indexOf("id");
+  const nameCol = lowerHeaders.indexOf("name");
+  const imgCol = lowerHeaders.findIndex((h) => h === "image" || h === "filename" || h === "file");
+  if (idCol < 0 || nameCol < 0) throw new Error('CSV header must include "id" and "name" columns.');
+
+  const byFilename = new Map<string, { id: string; name: string; externalIds: Record<string, string> }>();
+  const byId = new Map<string, { id: string; name: string; externalIds: Record<string, string> }>();
+  for (let r = 1; r < rows.length; r += 1) {
+    const cells = rows[r]!;
+    const id = (cells[idCol] ?? "").trim();
+    const name = (cells[nameCol] ?? "").trim();
+    if (!id || !name) continue;
+    const ext: Record<string, string> = {};
+    for (let c = 0; c < rawHeaders.length; c += 1) {
+      if (c === idCol || c === nameCol || c === imgCol) continue;
+      const val = (cells[c] ?? "").trim();
+      if (!val) continue;
+      const rawHeader = rawHeaders[c] ?? "";
+      const lowerHeader = lowerHeaders[c] ?? "";
+      let key: string | null = null;
+      if (Object.hasOwn(CANONICAL_EXT_HEADERS, lowerHeader)) {
+        key = CANONICAL_EXT_HEADERS[lowerHeader]!;
+      } else if (lowerHeader.startsWith("ext:")) {
+        const customRaw = rawHeader.slice(4).trim().replace(/[^a-zA-Z0-9_.-]+/g, "");
+        if (customRaw) key = customRaw;
+      }
+      if (!key) continue;
+      const candidate = { ...ext, [key]: val };
+      if (externalIdsError(candidate, `CSV row ${r + 1}`) === null) {
+        ext[key] = val;
+      }
+    }
+    const entry = { id, name, externalIds: ext };
+    byId.set(id.toLowerCase(), entry);
+    if (imgCol >= 0 && cells[imgCol]) {
+      const base = (cells[imgCol]!.split(/[\\/]/).pop() ?? cells[imgCol]!).trim().toLowerCase();
+      byFilename.set(base, entry);
+      byFilename.set(base.replace(/\.[^.]+$/, ""), entry);
+    }
+  }
+
+  // First pass: prefer explicit filename/image matches over fallback derived-ID matches so an
+  // unrelated card whose derived filename ID matches another row cannot steal that row.
+  const assignments = new Map<number, { id: string; name: string; externalIds: Record<string, string> }>();
+  const claimedEntries = new Set<{ id: string; name: string; externalIds: Record<string, string> }>();
+  for (let i = 0; i < queuedCards.length; i += 1) {
+    const q = queuedCards[i]!;
+    const stem = q.filename.replace(/\.[^.]+$/, "").toLowerCase();
+    const byFileHit = byFilename.get(q.filename.toLowerCase()) ?? byFilename.get(stem);
+    if (byFileHit) {
+      assignments.set(i, byFileHit);
+      claimedEntries.add(byFileHit);
+    }
+  }
+  for (let i = 0; i < queuedCards.length; i += 1) {
+    if (assignments.has(i)) continue;
+    const q = queuedCards[i]!;
+    const stem = q.filename.replace(/\.[^.]+$/, "").toLowerCase();
+    const byIdHit = byId.get(q.filename.toLowerCase()) ?? byId.get(q.id.toLowerCase()) ?? byId.get(stem);
+    if (byIdHit && !claimedEntries.has(byIdHit)) {
+      assignments.set(i, byIdHit);
+      claimedEntries.add(byIdHit);
+    }
+  }
+
+  // Second pass: assign matched IDs globally first, then disambiguate unmatched cards around them.
+  const usedIds = new Set<string>();
+  for (let i = 0; i < queuedCards.length; i += 1) {
+    const found = assignments.get(i);
+    if (!found) continue;
+    const q = queuedCards[i]!;
+    q.id = deduplicateId(found.id, usedIds);
+    q.name = found.name;
+    if (Object.keys(found.externalIds).length > 0) q.externalIds = { ...found.externalIds };
+  }
+  for (let i = 0; i < queuedCards.length; i += 1) {
+    if (assignments.has(i)) continue;
+    const q = queuedCards[i]!;
+    q.id = deduplicateId(q.id, usedIds);
+  }
+  return assignments.size;
+}
+
+export function applyJsonCatalogToCards(
+  queuedCards: QueuedCardInput[],
+  cards: readonly GenericCatalogCard[],
+): number {
+  const byExact = new Map<string, GenericCatalogCard>();
+  const byBareNum = new Map<string, { card: GenericCatalogCard; count: number }>();
+  const byName = new Map<string, GenericCatalogCard>();
+
+  for (const c of cards) {
+    if (!c || typeof c.name !== "string" || !c.name.trim()) continue;
+    if (typeof c.id === "string" && c.id.trim()) {
+      byExact.set(c.id.trim().toLowerCase(), c);
+    }
+    const fileRef = c.filename ?? c.image ?? c.file;
+    if (typeof fileRef === "string" && fileRef.trim()) {
+      const base = (fileRef.split(/[\\/]/).pop() ?? fileRef).trim().toLowerCase();
+      byExact.set(base, c);
+      byExact.set(base.replace(/\.[^.]+$/, ""), c);
+    }
+    const cardNum = c.number ?? c.collector_number;
+    if (typeof c.set === "string" && c.set.trim() && typeof cardNum === "string" && cardNum.trim()) {
+      const setLower = c.set.trim().toLowerCase();
+      const numLower = cardNum.trim().toLowerCase();
+      byExact.set(`${setLower}-${numLower}`, c);
+      const prev = byBareNum.get(numLower);
+      if (prev) prev.count += 1;
+      else byBareNum.set(numLower, { card: c, count: 1 });
+    }
+    byName.set(c.name.toLowerCase().replace(/[^a-z0-9]+/g, ""), c);
+  }
+
+  // Only allow bare collector-number lookup when the number is unique across the imported catalog.
+  const uniqueByNum = new Map<string, GenericCatalogCard>();
+  for (const [num, entry] of byBareNum) {
+    if (entry.count === 1) uniqueByNum.set(num, entry.card);
+  }
+
+  const assignments = new Map<number, { hit: GenericCatalogCard; targetId: string; name: string }>();
+  for (let i = 0; i < queuedCards.length; i += 1) {
+    const q = queuedCards[i]!;
+    const stem = q.filename.replace(/\.[^.]+$/, "");
+    const stemNorm = stem.toLowerCase().replace(/[^a-z0-9]+/g, "");
+    const numMatch = /(?:^|[_-])(\d+[a-z]?)$/i.exec(stem);
+    const hit =
+      byExact.get(q.filename.toLowerCase()) ??
+      byExact.get(q.id.toLowerCase()) ??
+      byExact.get(stem.toLowerCase()) ??
+      (numMatch ? uniqueByNum.get(numMatch[1]!.toLowerCase()) : undefined) ??
+      byName.get(stemNorm);
+    if (!hit || typeof hit.name !== "string" || !hit.name.trim()) continue;
+    const cardNum = hit.number ?? hit.collector_number;
+    let targetId = q.id;
+    if (typeof hit.set === "string" && hit.set.trim() && typeof cardNum === "string" && cardNum.trim()) {
+      targetId = `${hit.set.trim().toUpperCase()}-${cardNum.trim().toUpperCase()}`;
+    } else if (typeof hit.id === "string" && hit.id.trim()) {
+      targetId = hit.id.trim();
+    }
+    assignments.set(i, { hit, targetId, name: hit.name.trim() });
+  }
+
+  // Assign matched IDs globally first, then disambiguate unmatched cards around them.
+  const usedIds = new Set<string>();
+  for (let i = 0; i < queuedCards.length; i += 1) {
+    const assignment = assignments.get(i);
+    if (!assignment) continue;
+    const q = queuedCards[i]!;
+    q.id = deduplicateId(assignment.targetId, usedIds);
+    q.name = assignment.name;
+    const rawExt = assignment.hit.externalIds;
+    if (rawExt && typeof rawExt === "object" && !Array.isArray(rawExt)) {
+      const ext: Record<string, string> = { ...(q.externalIds ?? {}) };
+      for (const [k, v] of Object.entries(rawExt)) {
+        if (typeof v === "string" && v.trim()) ext[k] = v.trim();
+      }
+      if (Object.keys(ext).length > 0 && externalIdsError(ext, `card ${q.id}`) === null) {
+        q.externalIds = ext;
+      }
+    }
+  }
+  for (let i = 0; i < queuedCards.length; i += 1) {
+    if (assignments.has(i)) continue;
+    const q = queuedCards[i]!;
+    q.id = deduplicateId(q.id, usedIds);
+  }
+  return assignments.size;
 }

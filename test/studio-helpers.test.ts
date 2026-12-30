@@ -8,7 +8,10 @@ import { describe, expect, it } from "vitest";
 
 import {
   adaptiveLoopDelayMs,
+  applyCsvCatalogToCards,
+  applyJsonCatalogToCards,
   buildHostedPackZipFromLocal,
+  createCappedAbortableFetch,
   csvCell,
   cursorForStageHit,
   deriveCardFromFilename,
@@ -23,11 +26,13 @@ import {
   hitTestStageBoxes,
   isInVideoControlsBand,
   MIN_LOOP_DELAY_MS,
+  parseCsvRows,
   parseDecklistBoostLines,
   parseSampleReplay,
   reconcileSelectedBoxIndex,
   safeHttpsUrl,
   safeMediaUrl,
+  SharedInFlight,
   slugifyPackId,
   stripQtyPrefix,
   VIDEO_CONTROLS_BAND_PX,
@@ -654,6 +659,263 @@ describe("studio-helpers", () => {
         });
         expect(bad.ok, `expected art template rejection for ${badTpl}`).toBe(false);
       }
+    });
+  });
+
+  describe("catalog CSV and JSON import deduplication and externalIds hygiene", () => {
+    it("matches multi-set JSON catalogs without collapsing duplicate card IDs", () => {
+      const queued = [
+        { filename: "sv1_001.png", id: "SV1-001", name: "Sv1" },
+        { filename: "sv2_001.png", id: "SV2-001", name: "Sv2" },
+      ];
+      const matched = applyJsonCatalogToCards(queued, [
+        { set: "SV1", number: "001", name: "One" },
+        { set: "SV2", number: "001", name: "Two" },
+      ]);
+      expect(matched).toBe(2);
+      expect(new Set(queued.map((q) => q.id)).size).toBe(2);
+      expect(queued[0]).toMatchObject({ id: "SV1-001", name: "One" });
+      expect(queued[1]).toMatchObject({ id: "SV2-001", name: "Two" });
+    });
+
+    it("does not match ambiguous bare collector numbers across multiple sets in JSON catalogs", () => {
+      const queued = [{ filename: "unknown_001.png", id: "UNKNOWN-001", name: "Unknown" }];
+      const matched = applyJsonCatalogToCards(queued, [
+        { set: "SV1", number: "001", name: "One" },
+        { set: "SV2", number: "001", name: "Two" },
+      ]);
+      expect(matched).toBe(0);
+    });
+
+    it("deduplicates CSV IDs globally regardless of queue order with unmatched cards", () => {
+      const forward = [
+        { filename: "a.png", id: "CARD-1", name: "A" },
+        { filename: "b.png", id: "CARD-2", name: "B" },
+      ];
+      applyCsvCatalogToCards(
+        forward,
+        parseCsvRows("id,name,image\nCARD-2,Matched Card,a.png\n"),
+      );
+      expect(new Set(forward.map((q) => q.id)).size).toBe(2);
+      expect(forward[0]?.id).toBe("CARD-2");
+      expect(forward[0]?.name).toBe("Matched Card");
+      expect(forward[1]?.id).not.toBe("CARD-2");
+
+      const reverse = [
+        { filename: "a.png", id: "CARD-1", name: "A" },
+        { filename: "other.png", id: "OTHER-1", name: "Other" },
+      ];
+      applyCsvCatalogToCards(
+        reverse,
+        parseCsvRows("id,name,image\nCARD-1,CSV Card,other.png\n"),
+      );
+      expect(new Set(reverse.map((q) => q.id)).size).toBe(2);
+      expect(reverse[1]?.id).toBe("CARD-1");
+      expect(reverse[1]?.name).toBe("CSV Card");
+      expect(reverse[0]?.id).not.toBe("CARD-1");
+    });
+
+    it("deduplicates duplicate explicit IDs across JSON catalog rows", () => {
+      const queued = [
+        { filename: "x.png", id: "X", name: "X" },
+        { filename: "y.png", id: "Y", name: "Y" },
+      ];
+      const matched = applyJsonCatalogToCards(queued, [
+        { id: "DUP-1", filename: "x.png", name: "First" },
+        { id: "DUP-1", filename: "y.png", name: "Second" },
+      ]);
+      expect(matched).toBe(2);
+      expect(new Set(queued.map((q) => q.id)).size).toBe(2);
+    });
+
+    it("preserves custom header casing and excludes non-ID metadata columns from CSV externalIds", () => {
+      const fillerCols = Array.from({ length: 16 }, (_, i) => `meta_${i}`);
+      const header = ["id", "name", "image", "set", "rarity", "notes", ...fillerCols, "ext:tcgdexPath", "scryfall_id"];
+      const row = ["C-1", "Card One", "c1.png", "SV1", "Rare", "promo", ...fillerCols.map((c) => `v-${c}`), "en/sv1/1", "scry-123"];
+      const queued: Array<{ filename: string; id: string; name: string; externalIds?: Record<string, string> }> = [
+        { filename: "c1.png", id: "C-1", name: "C1" },
+      ];
+      const matched = applyCsvCatalogToCards(queued, [header, row]);
+      expect(matched).toBe(1);
+      expect(queued[0]?.externalIds).toEqual({
+        tcgdexPath: "en/sv1/1",
+        scryfallId: "scry-123",
+      });
+    });
+  });
+
+  describe("SharedInFlight", () => {
+    it("aborts underlying task only when all waiters abort and fans progress to joining waiters", async () => {
+      const shared = new SharedInFlight<string, string>();
+      const c1 = new AbortController();
+      const c2 = new AbortController();
+      const p1Logs: string[] = [];
+      const p2Logs: string[] = [];
+      let underlyingAborted = false;
+      let starts = 0;
+      let emitP: ((t: string) => void) | null = null;
+      let finish: ((v: string) => void) | null = null;
+
+      const task1 = shared.acquire(
+        "k",
+        (signal, onProgress) => {
+          starts += 1;
+          emitP = onProgress;
+          signal.addEventListener("abort", () => {
+            underlyingAborted = true;
+          }, { once: true });
+          onProgress("step-1");
+          return new Promise<string>((resolve) => {
+            finish = resolve;
+          });
+        },
+        { signal: c1.signal, onProgress: (t) => p1Logs.push(t) },
+      );
+
+      await Promise.resolve();
+      const task2 = shared.acquire(
+        "k",
+        () => Promise.reject(new Error("should not start second task")),
+        { signal: c2.signal, onProgress: (t) => p2Logs.push(t) },
+      );
+      c1.abort();
+      await expect(task1).rejects.toMatchObject({ name: "AbortError" });
+      expect(underlyingAborted).toBe(false);
+      emitP!("step-2");
+      finish!("ok");
+      await expect(task2).resolves.toBe("ok");
+      expect(starts).toBe(1);
+      expect(p1Logs).toContain("step-1");
+      expect(p2Logs).toEqual(["step-1", "step-2"]);
+
+      // Single waiter abort removes entry synchronously and aborts underlying task.
+      const c3 = new AbortController();
+      let secondAborted = false;
+      const task3 = shared.acquire(
+        "k",
+        (signal) => new Promise<string>(() => {
+          signal.addEventListener("abort", () => {
+            secondAborted = true;
+          }, { once: true });
+        }),
+        { signal: c3.signal },
+      );
+      c3.abort();
+      await expect(task3).rejects.toMatchObject({ name: "AbortError" });
+      expect(secondAborted).toBe(true);
+      expect(shared.size).toBe(0);
+
+      // Next waiter after abort starts fresh and succeeds cleanly.
+      const task4 = shared.acquire("k", async () => "fresh");
+      await expect(task4).resolves.toBe("fresh");
+
+      // A throwing replay callback must not leave a leaked waiter or block settlement/abort.
+      let resolveThrowingTask!: (v: string) => void;
+      let emitReplay!: (t: string) => void;
+      const tThrow1 = shared.acquire(
+        "throw-key",
+        (_signal, onProgress) => {
+          emitReplay = onProgress;
+          return new Promise<string>((resolve) => {
+            resolveThrowingTask = resolve;
+          });
+        },
+      );
+      emitReplay("cached-step");
+      const throwAc = new AbortController();
+      const tThrow2 = shared.acquire("throw-key", async () => "never", {
+        signal: throwAc.signal,
+        onProgress: () => {
+          throw new Error("listener exploded");
+        },
+      });
+      resolveThrowingTask("settled-cleanly");
+      await expect(tThrow1).resolves.toBe("settled-cleanly");
+      await expect(tThrow2).resolves.toBe("settled-cleanly");
+      expect(shared.size).toBe(0);
+    });
+  });
+
+  describe("createCappedAbortableFetch", () => {
+    it("aborts during open, stops linking after finishOpen, and cancels oversized responses", async () => {
+      const openAc = new AbortController();
+      let bodyCancelled = false;
+      const wrapped = createCappedAbortableFetch(
+        async (input, init) => {
+          const url = String(input);
+          if (url.endsWith("/hang")) {
+            return new Promise<Response>((_res, rej) => {
+              init?.signal?.addEventListener("abort", () => rej(new DOMException("aborted", "AbortError")), { once: true });
+            });
+          }
+          if (url.endsWith("/cl-over")) {
+            const body = new ReadableStream<Uint8Array>({
+              cancel() {
+                bodyCancelled = true;
+              },
+            });
+            return new Response(body, { status: 200, headers: { "Content-Length": "500" } });
+          }
+          if (url.endsWith("/stream-over")) {
+            const body = new ReadableStream<Uint8Array>({
+              pull(controller) {
+                controller.enqueue(new Uint8Array(64));
+              },
+              cancel() {
+                bodyCancelled = true;
+              },
+            });
+            return new Response(body, { status: 200 });
+          }
+          return new Response("ok", { status: 200 });
+        },
+        100,
+        openAc.signal,
+      );
+
+      await expect(wrapped.fetchFn("https://example.test/cl-over")).rejects.toThrow(/exceeds limit/);
+      expect(bodyCancelled).toBe(true);
+
+      bodyCancelled = false;
+      const streamRes = await wrapped.fetchFn("https://example.test/stream-over");
+      await expect(streamRes.arrayBuffer()).rejects.toThrow(/exceeded limit/);
+      expect(bodyCancelled).toBe(true);
+
+      const pendingHang = wrapped.fetchFn("https://example.test/hang");
+      openAc.abort();
+      await expect(pendingHang).rejects.toMatchObject({ name: "AbortError" });
+
+      wrapped.finishOpen();
+      const postOpen = await wrapped.fetchFn("https://example.test/ok");
+      expect(await postOpen.text()).toBe("ok");
+    });
+
+    it("cancels an active response stream immediately on abort even when it ignores init.signal after headers", async () => {
+      const openAc = new AbortController();
+      let streamCancelled = false;
+      const wrapped = createCappedAbortableFetch(
+        async () => {
+          const body = new ReadableStream<Uint8Array>({
+            pull() {
+              // Deliberately stay pending and ignore init.signal after headers arrive.
+              return new Promise<void>(() => undefined);
+            },
+            cancel() {
+              streamCancelled = true;
+            },
+          });
+          return new Response(body, { status: 200 });
+        },
+        1024,
+        openAc.signal,
+      );
+
+      const res = await wrapped.fetchFn("https://example.test/stalled-body");
+      const readPromise = res.arrayBuffer().catch(() => "aborted");
+      await Promise.resolve();
+      openAc.abort();
+      await readPromise;
+      expect(streamCancelled).toBe(true);
     });
   });
 });
