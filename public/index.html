@@ -216,45 +216,57 @@
 
     <section class="doors" id="start" aria-labelledby="start-title">
       <div class="wrap">
-        <h2 id="start-title">Pick your path.</h2>
-        <p class="section-lead">Three ways in. Each one runs in your browser, with no code to write.</p>
+        <div class="doors-head">
+          <div>
+            <h2 id="start-title">Pick your path.</h2>
+            <p class="section-lead">Three ways in. Each one runs in your browser, with no code to write.</p>
+          </div>
+          <a class="doors-browse" href="/packs/#community-packs">Browse packs for 6 games →</a>
+        </div>
 
         <div class="door-grid">
-          <article class="door">
+          <article class="door door--violet">
+            <span class="door-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5 M10 9l5 3-5 3Z"/></svg>
+            </span>
             <h3>Analyze a match</h3>
-            <p>Drop a clip or a photo, or point a webcam at your table. Every card is named and timestamped on your own device.</p>
+            <p>Drop a clip or a photo, or point a webcam at your table. Every card is named and timestamped locally.</p>
             <dl class="door-facts">
-              <div><dt>Takes</dt><dd>Nothing to install</dd></div>
-              <div><dt>You get</dt><dd>Timeline, decklist, YouTube timestamps</dd></div>
+              <div><dt>Needs</dt><dd>Nothing to install</dd></div>
+              <div><dt>Output</dt><dd>Timeline, decklist, YouTube timestamps</dd></div>
             </dl>
             <footer class="door-actions">
-              <a class="btn primary door-link" href="/studio/">Open Studio</a>
+              <a class="door-link" href="/studio/"><span>Open Studio</span><span class="door-arrow" aria-hidden="true">→</span></a>
             </footer>
           </article>
 
-          <article class="door">
+          <article class="door door--cyan">
+            <span class="door-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M2 12Q12 -2 22 12Q12 26 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </span>
             <h3>Watch with hover cards</h3>
-            <p>Hover any card on a YouTube or Twitch stream and read its name. Pick a game pack, paste its URL, and watch.</p>
+            <p>Hover any card on YouTube or Twitch to read its name. Pick a game pack, paste its URL, and watch.</p>
             <dl class="door-facts">
-              <div><dt>Takes</dt><dd>Chrome extension, pre-store build</dd></div>
-              <div><dt>You get</dt><dd>Card names on stream, 6 games ready</dd></div>
+              <div><dt>Needs</dt><dd>Chrome extension (pre-store build)</dd></div>
+              <div><dt>Output</dt><dd>Local card-name hovers, 6 games ready</dd></div>
             </dl>
             <footer class="door-actions">
-              <a class="btn primary door-link" href="/packs/#extension">Set up hover cards</a>
-              <a class="door-side" href="/packs/#community-packs">See the 6 games</a>
+              <a class="door-link" href="/packs/#extension"><span>Set up hover cards</span><span class="door-arrow" aria-hidden="true">→</span></a>
             </footer>
           </article>
 
-          <article class="door">
+          <article class="door door--rose">
+            <span class="door-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M5 5h11v16H5Z M9 2h10v15 M8 13h5m-2.5-2.5v5"/></svg>
+            </span>
             <h3>Add your game</h3>
-            <p>Turn a folder of card images into a game pack, test it on a real clip, then share one URL with your community.</p>
+            <p>Turn a folder of card images into a game pack, test it on a clip, then share one link with your community.</p>
             <dl class="door-facts">
-              <div><dt>Takes</dt><dd>Card images. No code, no training</dd></div>
-              <div><dt>You get</dt><dd>A pack for Studio, streams, and overlays</dd></div>
+              <div><dt>Needs</dt><dd>Card images (no code, no training)</dd></div>
+              <div><dt>Output</dt><dd>Pack for Studio, streams, and overlays</dd></div>
             </dl>
             <footer class="door-actions">
-              <a class="btn primary door-link" href="/studio/#build">Build a pack</a>
-              <a class="door-side" href="/packs/#extension">How sharing works</a>
+              <a class="door-link" href="/studio/#build"><span>Build a pack</span><span class="door-arrow" aria-hidden="true">→</span></a>
             </footer>
           </article>
         </div>
@@ -268,7 +280,7 @@
       </div>
     </section>
 
-    <section class="proof" aria-labelledby="proof-title">
+    <section class="proof proof--wash" aria-labelledby="proof-title">
       <div class="wrap">
         <h2 id="proof-title">Measured on real tabletop footage.</h2>
         <dl class="ledger">

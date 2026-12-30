@@ -903,6 +903,24 @@ h1 {
   border-top: 1px solid var(--border-subtle);
 }
 
+.proof--wash {
+  position: relative;
+  isolation: isolate;
+  background: var(--bg-page);
+  overflow-x: clip;
+}
+
+.proof--wash::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(50% 60% at 10% 88%, var(--wash-violet), transparent 72%),
+    radial-gradient(46% 56% at 92% 12%, var(--wash-rose), transparent 72%);
+}
+
 h2 {
   margin: 0 0 24px;
   color: var(--fg);
@@ -970,23 +988,30 @@ h2 {
 
 /* ---- Section 2 (Pick Your Path): Three visible browser doors (zero tabs) --- */
 .doors {
-  position: relative;
-  isolation: isolate;
   padding: 68px 0 76px;
-  background: var(--bg-page);
+  background: var(--bg-alt);
   border-top: 1px solid var(--border-subtle);
-  overflow-x: clip;
 }
 
-.doors::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  background:
-    radial-gradient(50% 60% at 10% 88%, var(--wash-violet), transparent 72%),
-    radial-gradient(46% 56% at 92% 12%, var(--wash-rose), transparent 72%);
+.doors-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 24px;
+}
+
+.doors-browse {
+  color: var(--link);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: var(--link-underline);
+  white-space: nowrap;
+}
+
+.doors-browse:hover {
+  text-decoration-color: var(--link);
 }
 
 .section-lead {
@@ -1002,19 +1027,34 @@ h2 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 18px;
-  margin-top: 30px;
+  margin-top: 28px;
 }
 
 .door {
+  --door-tone: var(--lock);
   position: relative;
   display: grid;
   grid-template-rows: subgrid;
-  grid-row: span 4;
+  grid-row: span 5;
   gap: 12px;
-  padding: 26px 24px 24px;
+  padding: 24px 24px 20px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
-  background: var(--bg-card);
+  background:
+    linear-gradient(142deg, color-mix(in srgb, var(--door-tone) 15%, transparent), transparent 62%),
+    var(--bg-card);
+}
+
+.door--violet {
+  --door-tone: var(--lock);
+}
+
+.door--cyan {
+  --door-tone: var(--rot);
+}
+
+.door--rose {
+  --door-tone: var(--hold);
 }
 
 .door::before {
@@ -1039,6 +1079,9 @@ h2 {
   .door::before {
     transition: opacity 150ms var(--ease-out), transform 280ms var(--ease-out);
   }
+  .door-arrow {
+    transition: transform 160ms var(--ease-out);
+  }
 }
 
 .door:hover,
@@ -1051,6 +1094,11 @@ h2 {
 .door:focus-within::before {
   opacity: 1;
   transform: none;
+}
+
+.door:hover .door-arrow,
+.door:focus-within .door-arrow {
+  transform: translateX(3px);
 }
 
 .door:has(a.door-link:focus-visible) {
@@ -1075,6 +1123,27 @@ h2 {
   z-index: 1;
 }
 
+.door-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: var(--door-tone);
+  color: var(--ink);
+  margin-bottom: 4px;
+}
+
+.door-icon svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .door h3 {
   margin: 0;
   color: var(--fg);
@@ -1088,25 +1157,24 @@ h2 {
 .door > p {
   margin: 0;
   color: var(--fg-2);
-  font-size: 0.95rem;
+  font-size: 0.9375rem;
   line-height: 1.55;
   text-wrap: pretty;
 }
 
 .door-facts {
   margin: 0;
-  padding-top: 14px;
-  border-top: 1px solid var(--border-subtle);
+  padding-top: 10px;
   display: grid;
-  gap: 8px;
+  gap: 5px;
   align-content: start;
-  font-size: 0.90625rem;
+  font-size: 0.84375rem;
 }
 
 .door-facts > div {
   display: grid;
-  grid-template-columns: 74px minmax(0, 1fr);
-  gap: 4px 12px;
+  grid-template-columns: 58px minmax(0, 1fr);
+  gap: 4px 10px;
   align-items: baseline;
 }
 
@@ -1115,36 +1183,45 @@ h2 {
   font-family: var(--mono);
   font-size: 0.6875rem;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 .door-facts dd {
   margin: 0;
-  color: var(--fg);
-  font-weight: 600;
+  color: var(--fg-2);
+  font-weight: 500;
   line-height: 1.4;
 }
 
 .door-actions {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   align-self: end;
-  gap: 10px 16px;
-  padding-top: 8px;
+  margin-top: 4px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
 }
 
-.door-side {
+.door-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  color: var(--fg);
+  font-size: 0.9375rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.door-link:hover {
   color: var(--link);
-  font-size: 0.90625rem;
-  font-weight: 600;
-  text-decoration: underline;
-  text-decoration-color: var(--link-underline);
+  text-decoration: none;
 }
 
-.door-side:hover {
-  text-decoration-color: var(--link);
+.door-arrow {
+  display: inline-block;
+  font-size: 1.125rem;
+  line-height: 1;
 }
 
 .door-jump {
@@ -1171,7 +1248,7 @@ h2 {
 /* ---- Section 4 (Run It Yourself): Live OBS Bridge & Local API (zero tabs) - */
 .run {
   padding: 68px 0 84px;
-  background: var(--bg-page);
+  background: var(--bg-alt);
   border-top: 1px solid var(--border-subtle);
 }
 
@@ -2267,7 +2344,7 @@ h2 {
 /* ---- Footer (Unified 3-group map across every page) ----------------------- */
 .site-footer {
   padding: 36px 0 48px;
-  background: var(--bg-alt);
+  background: var(--bg-page);
   border-top: 1px solid var(--border-subtle);
 }
 

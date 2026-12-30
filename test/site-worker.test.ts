@@ -488,7 +488,9 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(html).not.toContain('id="tab-create"');
     expect(html).not.toContain('id="tab-build"');
     expect(html).not.toContain("TABLETOPCV_WALKTHROUGH_MEDIA");
-    expect(html).toContain('class="btn primary door-link"');
+    expect(html).toContain('class="door-link"');
+    expect(html).toContain("Browse packs for 6 games");
+    expect(html).toContain('class="proof proof--wash"');
     expect(html).toContain('command="--copy"');
     expect(html).toContain('property="og:image" content="https://tabletop.cv/og-image.png"');
     expect(html).toContain('name="twitter:card" content="summary_large_image"');
@@ -561,7 +563,10 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(packsHtml).toContain("98,895 physical cards");
     expect(packsHtml).toContain("Build a pack</a>");
     expect(packsHtml).toContain('href="/studio/#build"');
+    expect(packsHtml).toContain('href="#community-packs">Reference packs</a>');
     expect(packsHtml).toContain('href="#extension">Watch with Chrome</a>');
+    const packsHeroBlock = packsHtml.match(/<section class="hero packs-hero"[\s\S]*?<\/section>/)?.[0] ?? "";
+    expect(packsHeroBlock.indexOf('href="#community-packs"')).toBeLessThan(packsHeroBlock.indexOf('href="#extension"'));
     expect(packsHtml).toContain('id="extension"');
     expect(packsHtml).toContain("Watch on YouTube &amp; Twitch.");
     expect(packsHtml).toContain("Watching a stream");
