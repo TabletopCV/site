@@ -942,14 +942,22 @@ export class SharedInFlight<K, V> {
         if (created.settled) return;
         created.lastProgress = text;
         for (const w of [...created.waiters]) {
-          w.onProgress?.(text);
+          try {
+            w.onProgress?.(text);
+          } catch {
+            // Isolate waiter callback errors from sibling waiters and task settlement.
+          }
         }
       };
       const emitBytes: ByteProgressCb = (loadedBytes, totalBytes) => {
         if (created.settled) return;
         created.lastBytes = [loadedBytes, totalBytes];
         for (const w of [...created.waiters]) {
-          w.onBytes?.(loadedBytes, totalBytes);
+          try {
+            w.onBytes?.(loadedBytes, totalBytes);
+          } catch {
+            // Isolate waiter callback errors from sibling waiters and task settlement.
+          }
         }
       };
 
@@ -1011,10 +1019,18 @@ export class SharedInFlight<K, V> {
       }
       activeEntry.waiters.add(waiter);
       if (activeEntry.lastProgress !== null) {
-        waiter.onProgress?.(activeEntry.lastProgress);
+        try {
+          waiter.onProgress?.(activeEntry.lastProgress);
+        } catch {
+          // Do not let a throwing replay callback leak a waiter or its abort listener.
+        }
       }
       if (activeEntry.lastBytes !== null) {
-        waiter.onBytes?.(activeEntry.lastBytes[0], activeEntry.lastBytes[1]);
+        try {
+          waiter.onBytes?.(activeEntry.lastBytes[0], activeEntry.lastBytes[1]);
+        } catch {
+          // Do not let a throwing replay callback leak a waiter or its abort listener.
+        }
       }
     });
   }
@@ -1103,11 +1119,18 @@ export function createCappedAbortableFetch(
     const reader = resp.body.getReader();
     let total = 0;
     let closed = false;
+    const onStreamAbort = () => {
+      void stopReader(reqController.signal.reason ?? makeAbortError("Spatial index request aborted"));
+    };
+    const cleanupLinks = () => {
+      reqController.signal.removeEventListener("abort", onStreamAbort);
+      unlinkOpen();
+      unlinkInit();
+    };
     const stopReader = async (reason?: unknown) => {
       if (closed) return;
       closed = true;
-      unlinkOpen();
-      unlinkInit();
+      cleanupLinks();
       try {
         await reader.cancel(reason);
       } catch {
@@ -1120,6 +1143,12 @@ export function createCappedAbortableFetch(
         }
       }
     };
+    if (reqController.signal.aborted) {
+      const abortErr = makeAbortError("Spatial index request aborted");
+      await stopReader(abortErr);
+      throw abortErr;
+    }
+    reqController.signal.addEventListener("abort", onStreamAbort, { once: true });
 
     const cappedStream = new ReadableStream<Uint8Array>({
       async pull(controller) {
@@ -1139,8 +1168,7 @@ export function createCappedAbortableFetch(
           }
           if (done) {
             closed = true;
-            unlinkOpen();
-            unlinkInit();
+            cleanupLinks();
             try {
               reader.releaseLock();
             } catch {

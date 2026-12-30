@@ -789,7 +789,7 @@ async function attachRemoteSpatial(
     if (shapeProblem) throw new Error(shapeProblem);
     engine.pipeline.setSpatial(new SpatialStage(lazy, DEFAULT_SPATIAL_CONFIG));
   } catch (err) {
-    if (signal.aborted || isAbortError(err)) throw err;
+    if (signal.aborted) throw err;
     // Spatial reranking is optional; continue with base vector matching.
   } finally {
     wrapped.finishOpen();
@@ -1039,7 +1039,7 @@ async function ensureEngine(
     lastBoostKey = "";
     return engine;
   } catch (err) {
-    if (ac.signal.aborted || isStale(sessionToken) || isAbortError(err)) return null;
+    if (ac.signal.aborted || isStale(sessionToken)) return null;
     throw err;
   } finally {
     if (activeEngineAbort === ac) activeEngineAbort = null;

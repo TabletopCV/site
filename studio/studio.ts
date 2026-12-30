@@ -365,6 +365,7 @@ let activeMediaFilename = "";
 let webcamStream: MediaStream | null = null;
 let webcamStartToken = 0;
 let webcamEngineReady = false;
+let webcamEngineFailed = false;
 let webcamPaused = false;
 let webcamMirrored = false;
 let userInteracted = false;
@@ -2418,6 +2419,7 @@ async function runVideoLoopTick(expectedGen: number): Promise<void> {
     consecutiveLoopFailures += 1;
     if (consecutiveLoopFailures >= MAX_CONSECUTIVE_LOOP_FAILURES) {
       stopLoop();
+      if (mediaMode === "video") analyzeVideo.pause();
       setStageChip("error", "Recognition paused");
       showError(
         analyzeError,
@@ -2546,6 +2548,7 @@ function stopMedia(): void {
   engineLoadToken += 1;
   webcamStartToken += 1;
   webcamEngineReady = false;
+  webcamEngineFailed = false;
   consecutiveLoopFailures = 0;
   stopLoop();
   hideStageLoading();
@@ -3252,6 +3255,27 @@ function openMediaFile(file: File): void {
   }
 }
 
+async function loadWebcamEngine(startToken: number): Promise<void> {
+  webcamEngineFailed = false;
+  try {
+    const meta = await ensureActiveEngine("Live webcam recognition starts as soon as this finishes.");
+    if (!meta || startToken !== webcamStartToken || panelAnalyze.hidden || mediaMode !== "webcam") return;
+    webcamEngineReady = true;
+    webcamEngineFailed = false;
+    consecutiveLoopFailures = 0;
+    if (!webcamPaused) {
+      updateLiveStageChip(meta.ep);
+      startVideoLoop();
+    }
+  } catch (err) {
+    if (startToken !== webcamStartToken || panelAnalyze.hidden || mediaMode !== "webcam") return;
+    webcamEngineReady = false;
+    webcamEngineFailed = true;
+    setStageChip("error", "Could not load models");
+    showError(analyzeError, err instanceof Error ? err.message : String(err));
+  }
+}
+
 async function startWebcam(): Promise<void> {
   userInteracted = true;
   showError(analyzeError, null);
@@ -3279,6 +3303,7 @@ async function startWebcam(): Promise<void> {
     webcamStream = stream;
     mediaMode = "webcam";
     webcamEngineReady = false;
+    webcamEngineFailed = false;
     webcamPaused = false;
     webcamMirrored = false;
     lastWebcamStartMs = performance.now();
@@ -3323,19 +3348,7 @@ async function startWebcam(): Promise<void> {
 
   // Model loading runs outside the camera try/catch so network or runtime errors keep the
   // active camera preview controllable and surface the real error message.
-  try {
-    const meta = await ensureActiveEngine("Live webcam recognition starts as soon as this finishes.");
-    if (!meta || startToken !== webcamStartToken || panelAnalyze.hidden || mediaMode !== "webcam") return;
-    webcamEngineReady = true;
-    consecutiveLoopFailures = 0;
-    updateLiveStageChip(meta.ep);
-    if (!webcamPaused) startVideoLoop();
-  } catch (err) {
-    if (startToken !== webcamStartToken || panelAnalyze.hidden || mediaMode !== "webcam") return;
-    webcamEngineReady = false;
-    setStageChip("error", "Could not load models");
-    showError(analyzeError, err instanceof Error ? err.message : String(err));
-  }
+  await loadWebcamEngine(startToken);
 }
 
 btnWebcamStart.addEventListener("click", () => void startWebcam());
@@ -3353,6 +3366,8 @@ btnWebcamPause.addEventListener("click", () => {
     if (webcamEngineReady && activeEngineMeta) {
       updateLiveStageChip(activeEngineMeta.ep);
       startVideoLoop();
+    } else if (webcamEngineFailed) {
+      void loadWebcamEngine(webcamStartToken);
     } else {
       setStageChip("busy", "Loading recognizer...");
     }

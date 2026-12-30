@@ -1259,9 +1259,14 @@ async function run() {
         await cdp.send("Fetch.failRequest", { requestId: reqId, errorReason: "Aborted" }, rwSid).catch(() => undefined);
       }
       await new Promise((r) => setTimeout(r, 200));
-      const rwState = await rwEval(`({ loadingHidden: document.getElementById("stage-loading").hidden, game: document.getElementById("analyze-game").value })`);
+      const rwState = await rwEval(`({
+        loadingHidden: document.getElementById("stage-loading").hidden,
+        game: document.getElementById("analyze-game").value,
+        analyzeErrorHidden: document.getElementById("analyze-error").hidden,
+      })`);
       assert(rwState.loadingHidden === true, "Real-worker cancel must hide loading overlay");
       assert(rwState.game === "pokemon", `Expected game=pokemon after cancel switch, got ${rwState.game}`);
+      assert(rwState.analyzeErrorHidden === true, "Real-worker cancel must keep analyze error hidden");
       await cdp.send("Target.closeTarget", { targetId: rwTargetId }).catch(() => undefined);
     }
 

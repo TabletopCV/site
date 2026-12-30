@@ -137,8 +137,10 @@ function parseRangeSyntax(header: string): RangeSyntax | "unsatisfiable" | null 
 
   if (startRaw === "") {
     if (!/^\d+$/.test(endRaw)) return null;
-    const suffix = Number.parseInt(endRaw, 10);
-    if (!Number.isSafeInteger(suffix) || suffix <= 0) return "unsatisfiable";
+    if (/^0+$/.test(endRaw)) return "unsatisfiable";
+    const parsed = Number.parseInt(endRaw, 10);
+    // Clamp arbitrarily large numeric suffixes to the full representation per RFC 9110 section 14.1.2.
+    const suffix = Number.isSafeInteger(parsed) ? parsed : Number.MAX_SAFE_INTEGER;
     return { kind: "suffix", suffix };
   }
 
@@ -183,7 +185,7 @@ function normalizeStrongEtag(raw: string): string | null {
 }
 
 function matchesIfRange(ifRangeHeader: string | null, headers: Headers): boolean {
-  if (!ifRangeHeader) return true;
+  if (ifRangeHeader === null) return true;
   const candidate = ifRangeHeader.trim();
   if (!candidate) return false;
   if (candidate.startsWith('"') || candidate.startsWith("W/") || candidate.startsWith("w/")) {

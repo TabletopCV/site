@@ -642,6 +642,95 @@ describe("tabletop.cv Cloudflare Worker", () => {
     expect(sliceBytes[63]).toBe(127);
     expect(cancelled).toBe(true);
     expect(pulledBytes).toBeLessThan(totalBytes);
+
+    // Empty If-Range header is a mismatch and returns 200 full body.
+    const emptyIfRange = await handleRequest(
+      new Request("https://tabletop.cv/media/clip.mp4", {
+        headers: { Range: "bytes=0-3", "If-Range": "" },
+      }),
+      { ASSETS: assets },
+      ctx,
+    );
+    expect(emptyIfRange.status).toBe(200);
+    expect(await emptyIfRange.text()).toBe("0123456789abcdef");
+
+    // Single-byte range bytes=0-0 returns 206 with 1 byte.
+    const singleByte = await handleRequest(
+      new Request("https://tabletop.cv/media/clip.mp4", {
+        headers: { Range: "bytes=0-0" },
+      }),
+      { ASSETS: assets },
+      ctx,
+    );
+    expect(singleByte.status).toBe(206);
+    expect(singleByte.headers.get("Content-Range")).toBe("bytes 0-0/16");
+    expect(singleByte.headers.get("Content-Length")).toBe("1");
+    expect(await singleByte.text()).toBe("0");
+
+    // Zero suffix range bytes=-0 returns 416 Range Not Satisfiable.
+    const zeroSuffix = await handleRequest(
+      new Request("https://tabletop.cv/media/clip.mp4", {
+        headers: { Range: "bytes=-0" },
+      }),
+      { ASSETS: assets },
+      ctx,
+    );
+    expect(zeroSuffix.status).toBe(416);
+    expect(zeroSuffix.headers.get("Content-Range")).toBe("bytes */16");
+
+    // Huge numeric suffix range clamps to the full representation per RFC 9110 section 14.1.2.
+    const hugeSuffix = await handleRequest(
+      new Request("https://tabletop.cv/media/clip.mp4", {
+        headers: { Range: "bytes=-99999999999999999999" },
+      }),
+      { ASSETS: assets },
+      ctx,
+    );
+    expect(hugeSuffix.status).toBe(206);
+    expect(hugeSuffix.headers.get("Content-Range")).toBe("bytes 0-15/16");
+    expect(hugeSuffix.headers.get("Content-Length")).toBe("16");
+    expect(await hugeSuffix.text()).toBe("0123456789abcdef");
+
+    // Missing Content-Length on HEAD and GET still serves accurate 206 and 416 ranges.
+    const noLengthAssets: AssetsBinding = {
+      async fetch(input: Request | URL | string): Promise<Response> {
+        const req = input instanceof Request ? input : new Request(String(input));
+        if (req.method === "HEAD") {
+          return new Response(null, { status: 200, headers: { "Content-Type": "video/mp4" } });
+        }
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array(payload));
+            controller.close();
+          },
+        });
+        return new Response(body, { status: 200, headers: { "Content-Type": "video/mp4" } });
+      },
+    };
+    const noLenHead = await handleRequest(
+      new Request("https://tabletop.cv/media/clip.mp4", {
+        method: "HEAD",
+        headers: { Range: "bytes=2-5" },
+      }),
+      { ASSETS: noLengthAssets },
+      ctx,
+    );
+    expect(noLenHead.status).toBe(206);
+    expect(noLenHead.headers.get("Content-Range")).toBe("bytes 2-5/16");
+    expect(noLenHead.headers.get("Content-Length")).toBe("4");
+    expect(await noLenHead.text()).toBe("");
+
+    const noLenGet = await handleRequest(
+      new Request("https://tabletop.cv/media/clip.mp4", {
+        headers: { Range: "bytes=2-5" },
+      }),
+      { ASSETS: noLengthAssets },
+      ctx,
+    );
+    expect(noLenGet.status).toBe(206);
+    expect(noLenGet.headers.get("Content-Range")).toBe("bytes 2-5/16");
+    expect(noLenGet.headers.get("Content-Length")).toBe("4");
+    expect(await noLenGet.text()).toBe("2345");
   });
 
   it("hardens chunked WASM serving against prototype lookups, client disconnects, length mismatches, and preview indexing", async () => {

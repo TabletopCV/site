@@ -508,21 +508,22 @@ describe("studio-worker", () => {
     expect(res2.type).toBe("imageResult");
   });
 
-  it("ignores stale resetScanner, serializes valid resetScanner inside workQueue, and aborts older loads from analyzeImage/pushFrame", async () => {
+  it("ignores stale resetScanner without cancelling an active pushFrame", async () => {
     const riftbound = makePackManifest("riftbound");
-    const fakeFetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      if (url.endsWith("riftbound-pack.json")) return new Response(JSON.stringify(riftbound.manifest), { status: 200 });
-      if (url.includes("/catalog.json")) return new Response(new Uint8Array(riftbound.catBytes), { status: 200 });
-      if (url.includes("/bank.bin")) return new Response(new Uint8Array(riftbound.bankBytes), { status: 200 });
-      if (url.endsWith("detector.onnx")) return new Response(new Uint8Array(VALID_DETECTOR_BYTES), { status: 200 });
-      if (url.endsWith("recognizer.onnx")) return new Response(new Uint8Array(VALID_RECOGNIZER_BYTES), { status: 200 });
-      throw new Error(`Unexpected URL ${url}`);
-    });
-    vi.stubGlobal("fetch", fakeFetch);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith("riftbound-pack.json")) return new Response(JSON.stringify(riftbound.manifest), { status: 200 });
+        if (url.includes("/catalog.json")) return new Response(new Uint8Array(riftbound.catBytes), { status: 200 });
+        if (url.includes("/bank.bin")) return new Response(new Uint8Array(riftbound.bankBytes), { status: 200 });
+        if (url.endsWith("detector.onnx")) return new Response(new Uint8Array(VALID_DETECTOR_BYTES), { status: 200 });
+        if (url.endsWith("recognizer.onnx")) return new Response(new Uint8Array(VALID_RECOGNIZER_BYTES), { status: 200 });
+        throw new Error(`Unexpected URL ${url}`);
+      }),
+    );
 
     const w = await bootWorker();
-    // Warm up engine at sessionToken 2.
     w.send({
       type: "ensureEngine",
       requestId: 1,
@@ -533,7 +534,6 @@ describe("studio-worker", () => {
     const ready = await w.waitFor((m) => "requestId" in m && m.requestId === 1 && m.type === "engineReady");
     expect(ready.type).toBe("engineReady");
 
-    // Suspend pushFrame(token=2) inside scanner.push.
     mockState.scannerPushStarted = deferred<void>();
     mockState.scannerPushGate = deferred<void>();
     w.send({
@@ -549,23 +549,101 @@ describe("studio-worker", () => {
     });
     await mockState.scannerPushStarted.promise;
 
-    // Stale resetScanner (token 1 < 2) must be ignored completely.
+    // Stale resetScanner (token 1 < 2) must be ignored completely, both synchronously and in workQueue.
     w.send({ type: "resetScanner", sessionToken: 1, clearEngine: true });
-    expect(mockState.scannerResetCalls).toBe(0);
+    mockState.scannerPushGate.resolve();
+    const pushReply = await w.waitFor((m) => "requestId" in m && m.requestId === 2 && m.type !== "progress");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(pushReply.type).toBe("frameResult");
     expect(mockState.scannerResetDuringPush).toBe(false);
+    expect(mockState.scannerResetCalls).toBe(0);
+  });
 
-    // Valid resetScanner (token 3 >= 2) must NOT reset scanner while push is active.
+  it("serializes valid resetScanner inside workQueue after an active pushFrame settles", async () => {
+    const riftbound = makePackManifest("riftbound");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith("riftbound-pack.json")) return new Response(JSON.stringify(riftbound.manifest), { status: 200 });
+        if (url.includes("/catalog.json")) return new Response(new Uint8Array(riftbound.catBytes), { status: 200 });
+        if (url.includes("/bank.bin")) return new Response(new Uint8Array(riftbound.bankBytes), { status: 200 });
+        if (url.endsWith("detector.onnx")) return new Response(new Uint8Array(VALID_DETECTOR_BYTES), { status: 200 });
+        if (url.endsWith("recognizer.onnx")) return new Response(new Uint8Array(VALID_RECOGNIZER_BYTES), { status: 200 });
+        throw new Error(`Unexpected URL ${url}`);
+      }),
+    );
+
+    const w = await bootWorker();
+    w.send({
+      type: "ensureEngine",
+      requestId: 1,
+      sessionToken: 2,
+      target: { kind: "remote", key: "riftbound" },
+      boostLines: [],
+    });
+    const ready = await w.waitFor((m) => "requestId" in m && m.requestId === 1 && m.type === "engineReady");
+    expect(ready.type).toBe("engineReady");
+
+    mockState.scannerPushStarted = deferred<void>();
+    mockState.scannerPushGate = deferred<void>();
+    w.send({
+      type: "pushFrame",
+      requestId: 2,
+      sessionToken: 2,
+      target: { kind: "remote", key: "riftbound" },
+      width: 4,
+      height: 4,
+      rgba: new ArrayBuffer(64),
+      tSec: 0,
+      boostLines: [],
+    });
+    await mockState.scannerPushStarted.promise;
+
+    // Valid resetScanner (token 3 >= 2) must wait until scanner.push finishes.
     w.send({ type: "resetScanner", sessionToken: 3, clearEngine: true });
     expect(mockState.scannerResetDuringPush).toBe(false);
     expect(mockState.scannerResetCalls).toBe(0);
 
-    // Unblock scanner.push and verify stale pushFrame returns stale and queued reset runs after.
     mockState.scannerPushGate.resolve();
     const pushReply = await w.waitFor((m) => "requestId" in m && m.requestId === 2 && m.type !== "progress");
-    expect(pushReply.type).toBe("stale");
     await new Promise((r) => setTimeout(r, 20));
+    expect(pushReply.type).toBe("stale");
     expect(mockState.scannerResetDuringPush).toBe(false);
-    expect(mockState.scannerResetCalls).toBeGreaterThanOrEqual(1);
+    expect(mockState.scannerResetCalls).toBe(1);
+  });
+
+  it("falls back to base vector matching when spatial.bin times out internally with AbortError", async () => {
+    const spatialUrl = "https://huggingface.co/test/riftbound/spatial.bin";
+    const riftbound = makePackManifest("riftbound", {
+      spatial: { url: spatialUrl, bytes: 128, sha256: sha256Hex(new Uint8Array(128)) },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith("riftbound-pack.json")) return new Response(JSON.stringify(riftbound.manifest), { status: 200 });
+        if (url.includes("/riftbound/catalog.json")) return new Response(new Uint8Array(riftbound.catBytes), { status: 200 });
+        if (url.includes("/riftbound/bank.bin")) return new Response(new Uint8Array(riftbound.bankBytes), { status: 200 });
+        if (url.endsWith("detector.onnx")) return new Response(new Uint8Array(VALID_DETECTOR_BYTES), { status: 200 });
+        if (url.endsWith("recognizer.onnx")) return new Response(new Uint8Array(VALID_RECOGNIZER_BYTES), { status: 200 });
+        if (url === spatialUrl) {
+          throw new DOMException("aborted", "AbortError");
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      }),
+    );
+
+    const w = await bootWorker();
+    w.send({
+      type: "ensureEngine",
+      requestId: 1,
+      sessionToken: 1,
+      target: { kind: "remote", key: "riftbound" },
+      boostLines: [],
+    });
+    const res = await w.waitFor((m) => "requestId" in m && m.requestId === 1 && m.type !== "progress", 1000);
+    expect(res.type).toBe("engineReady");
   });
 
   it("aborts in-flight spatial.bin requests when superseded and caps 200 OK spatial fallback bytes", async () => {

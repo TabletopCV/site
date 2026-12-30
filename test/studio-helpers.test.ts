@@ -808,6 +808,31 @@ describe("studio-helpers", () => {
       // Next waiter after abort starts fresh and succeeds cleanly.
       const task4 = shared.acquire("k", async () => "fresh");
       await expect(task4).resolves.toBe("fresh");
+
+      // A throwing replay callback must not leave a leaked waiter or block settlement/abort.
+      let resolveThrowingTask!: (v: string) => void;
+      let emitReplay!: (t: string) => void;
+      const tThrow1 = shared.acquire(
+        "throw-key",
+        (_signal, onProgress) => {
+          emitReplay = onProgress;
+          return new Promise<string>((resolve) => {
+            resolveThrowingTask = resolve;
+          });
+        },
+      );
+      emitReplay("cached-step");
+      const throwAc = new AbortController();
+      const tThrow2 = shared.acquire("throw-key", async () => "never", {
+        signal: throwAc.signal,
+        onProgress: () => {
+          throw new Error("listener exploded");
+        },
+      });
+      resolveThrowingTask("settled-cleanly");
+      await expect(tThrow1).resolves.toBe("settled-cleanly");
+      await expect(tThrow2).resolves.toBe("settled-cleanly");
+      expect(shared.size).toBe(0);
     });
   });
 
@@ -863,6 +888,34 @@ describe("studio-helpers", () => {
       wrapped.finishOpen();
       const postOpen = await wrapped.fetchFn("https://example.test/ok");
       expect(await postOpen.text()).toBe("ok");
+    });
+
+    it("cancels an active response stream immediately on abort even when it ignores init.signal after headers", async () => {
+      const openAc = new AbortController();
+      let streamCancelled = false;
+      const wrapped = createCappedAbortableFetch(
+        async () => {
+          const body = new ReadableStream<Uint8Array>({
+            pull() {
+              // Deliberately stay pending and ignore init.signal after headers arrive.
+              return new Promise<void>(() => undefined);
+            },
+            cancel() {
+              streamCancelled = true;
+            },
+          });
+          return new Response(body, { status: 200 });
+        },
+        1024,
+        openAc.signal,
+      );
+
+      const res = await wrapped.fetchFn("https://example.test/stalled-body");
+      const readPromise = res.arrayBuffer().catch(() => "aborted");
+      await Promise.resolve();
+      openAc.abort();
+      await readPromise;
+      expect(streamCancelled).toBe(true);
     });
   });
 });
