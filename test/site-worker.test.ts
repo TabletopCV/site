@@ -1103,7 +1103,6 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
       name: string;
       workers_dev: boolean;
       observability: {
-        enabled: boolean;
         logs: { enabled: boolean; head_sampling_rate: number; invocation_logs: boolean; persist: boolean };
         traces: { enabled: boolean; head_sampling_rate: number; persist: boolean };
       };
@@ -1113,8 +1112,7 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(cfg.name).toBe("tabletop-cv");
     expect(cfg.workers_dev).toBe(false);
     expect(cfg.observability).toEqual({
-      enabled: true,
-      logs: { enabled: true, head_sampling_rate: 0.1, invocation_logs: false, persist: true },
+      logs: { enabled: true, head_sampling_rate: 1, invocation_logs: false, persist: true },
       traces: { enabled: true, head_sampling_rate: 0.05, persist: true },
     });
     expect(cfg.routes.map((r) => r.pattern)).toEqual([
@@ -1127,13 +1125,54 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(cfg.assets.directory).toBe("./dist");
     expect(cfg.assets.binding).toBe("ASSETS");
     expect(cfg.assets.run_worker_first[0]).toBe("/*");
-    expect(cfg.assets.run_worker_first).toContain("!/fonts/*");
-    expect(cfg.assets.run_worker_first).toContain("!/site.css");
-    expect(cfg.assets.run_worker_first).toContain("!/media/games/*/thumbs/*");
-    // HTML routes, chunked .wasm binaries, seekable videos, /packs/toy/*, and /_chunks/* must stay on the Worker.
-    expect(cfg.assets.run_worker_first).not.toContain("!/lib/*");
-    expect(cfg.assets.run_worker_first).not.toContain("!/media/*");
-    expect(cfg.assets.run_worker_first).not.toContain("!/packs/*");
+
+    // Simulate Workers Static Assets rule matching: any matching negative rule bypasses the Worker,
+    // otherwise a matching positive rule invokes the Worker first.
+    const toRegex = (pattern: string) =>
+      new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`);
+    const positiveRules = cfg.assets.run_worker_first.filter((r) => !r.startsWith("!")).map(toRegex);
+    const negativeRules = cfg.assets.run_worker_first.filter((r) => r.startsWith("!")).map((r) => toRegex(r.slice(1)));
+    const runsWorkerFirst = (pathname: string) =>
+      !negativeRules.some((re) => re.test(pathname)) && positiveRules.some((re) => re.test(pathname));
+
+    // Protected routes (HTML/CSP, redirects, private chunks, chunked WASM, public packs CORS, video Range, manifest)
+    // MUST stay on the Worker.
+    for (const protectedPath of [
+      "/",
+      "/studio/",
+      "/studio/index.html",
+      "/studio/studio-worker.js",
+      "/inspect/",
+      "/packs/",
+      "/packs/toy/tabletopcv-pack.json",
+      "/packs/toy/bank.bin",
+      "/demo",
+      "/demo/",
+      "/extension",
+      "/_chunks/manifest.json",
+      "/lib/ort-wasm-simd-threaded.jsep.wasm",
+      "/media/manifest.json",
+      "/media/reel-web.mp4",
+      "/media/games/riftbound/sample-clip.mp4",
+      "/docs/search-index.json",
+    ]) {
+      expect(runsWorkerFirst(protectedPath), `${protectedPath} must invoke Worker`).toBe(true);
+    }
+
+    // Pure static assets bypass the Worker (served directly by Assets with _headers and _redirects).
+    for (const staticPath of [
+      "/fonts/inter-latin-wght-normal.woff2",
+      "/site.css",
+      "/site.js",
+      "/favicon.svg",
+      "/og-image.png",
+      "/lib/ort-wasm-simd-threaded.jsep.mjs",
+      "/media/reel-poster.webp",
+      "/media/games/riftbound/still.webp",
+      "/media/games/riftbound/thumbs/OGN-089.webp",
+    ]) {
+      expect(runsWorkerFirst(staticPath), `${staticPath} should bypass Worker`).toBe(false);
+    }
   });
 
   it("builds dist with fonts, 1200x630 og-image.png, unified /studio/, and byte-identical chunked JSEP WASM", async () => {
@@ -1173,6 +1212,19 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(existsSync(join(out, "demo", "index.html"))).toBe(false);
     expect(existsSync(join(out, "studio", "index.html"))).toBe(true);
     expect(existsSync(join(out, "inspect", "index.html"))).toBe(true);
+    expect(existsSync(join(out, "_headers"))).toBe(true);
+    expect(existsSync(join(out, "_redirects"))).toBe(true);
+    const headersText = readFileSync(join(out, "_headers"), "utf-8");
+    expect(headersText).toContain("X-Content-Type-Options: nosniff");
+    expect(headersText).toContain("Referrer-Policy: no-referrer");
+    expect(headersText).toContain("X-Frame-Options: DENY");
+    expect(headersText).toContain("X-Robots-Tag: noindex, nofollow");
+    expect(headersText).toContain("Cache-Control: public, max-age=31536000, immutable");
+    expect(headersText).toContain("Cache-Control: public, max-age=60");
+    const redirectsText = readFileSync(join(out, "_redirects"), "utf-8");
+    for (const host of ["www.tabletop.cv", "tabletopcv.com", "www.tabletopcv.com"]) {
+      expect(redirectsText).toContain(`https://${host}/* https://tabletop.cv/:splat 301`);
+    }
     expect(existsSync(join(out, "notices.txt"))).toBe(true);
     expect(existsSync(join(out, "favicon.svg"))).toBe(true);
     expect(existsSync(join(out, "og-image.png"))).toBe(true);
