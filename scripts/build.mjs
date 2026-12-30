@@ -116,6 +116,23 @@ function adaptiveBrandHeader(activeRoute, repoUrl) {
 </header>`;
 }
 
+function adaptiveInspectFooter(repoUrl, version) {
+  return `<footer class="site-footer">
+  <div class="footer-row">
+    <nav class="footer-map" aria-label="Footer">
+      <p><b>Use it</b><a href="/studio/">Studio</a><a href="/packs/">Game packs</a><a href="/packs/#extension">Chrome extension</a></p>
+      <p><b>Run it</b><a href="/docs/bridge/">OBS bridge</a><a href="/docs/serve/">Local API</a><a href="/docs/">Browser SDK</a><a href="/inspect/" aria-current="page">Vision debugger</a></p>
+      <p><b>Project</b><a href="/docs/">Docs</a><a href="${escapeAttr(repoUrl)}" target="_blank" rel="noopener noreferrer">GitHub</a><a href="https://discord.gg/dsmmyU6RTG" target="_blank" rel="noopener noreferrer">Discord</a><a href="https://pypi.org/project/tabletopcv/" target="_blank" rel="noopener noreferrer">PyPI (v${escapeAttr(version)})</a><a href="https://www.npmjs.com/package/@tabletopcv/core" target="_blank" rel="noopener noreferrer">npm (@tabletopcv/core)</a><a href="/privacy/">Privacy</a><a href="/notices.txt">Third-party notices</a><a href="mailto:support@tabletop.cv">support@tabletop.cv</a></p>
+    </nav>
+    <p class="footer-note">
+      Apache-2.0 open source. Independent fan and developer toolkit; not endorsed by Wizards
+      of the Coast, The Pokémon Company, Konami, Bandai, Ravensburger, Disney, Riot Games, or
+      Bushiroad.
+    </p>
+  </div>
+</footer>`;
+}
+
 function replaceOnce(html, needle, replacement, label) {
   const idx = html.indexOf(needle);
   if (idx < 0 || html.indexOf(needle, idx + 1) >= 0) {
@@ -926,7 +943,7 @@ export async function buildSite({
     inspectHtml = replaceOnce(
       inspectHtml,
       '<script type="module" src="inspect.js"></script>',
-      '<script type="module" src="/theme-toggle.js"></script>\n<script type="module" src="inspect.js"></script>',
+      `${adaptiveInspectFooter(repoUrl, toolkitConfig.version ?? "0.24.0")}\n<script type="module" src="/theme-toggle.js"></script>\n<script type="module" src="inspect.js"></script>`,
       "inspect/index.html",
     );
     writeFileSync(join(out, "inspect", "index.html"), inspectHtml, "utf-8");

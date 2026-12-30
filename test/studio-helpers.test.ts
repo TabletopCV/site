@@ -544,6 +544,7 @@ describe("studio-helpers", () => {
         bankBytes,
         baseUrl: "https://tabletopcv-pack.json",
       });
+      expect(hostNamedManifest.ok).toBe(true);
       if (hostNamedManifest.ok) {
         expect(hostNamedManifest.manifestUrl).toBe("https://tabletopcv-pack.json/tabletopcv-pack.json");
       }

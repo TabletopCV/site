@@ -524,6 +524,8 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(html).toContain("GET /openapi.json");
     expect(html).toContain('href="/docs/serve/"');
     expect(html).toContain("tabletopcv events");
+    expect(html).toContain("card.turned");
+    expect(html).not.toContain("card.rotated");
     expect(html).toContain('href="/docs/commands/"');
     expect(html).toContain("@tabletopcv/core");
     expect(html).toContain("v0.24.0");
@@ -964,10 +966,14 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(siteJsCheck).toContain("19800");
     expect(siteJsCheck).toContain("3515");
 
-    // Verify every top-level footer credits Bushiroad alongside Riot Games, Pokemon, Bandai, and Konami.
-    for (const rel of ["index.html", "packs/index.html", "privacy/index.html", "docs/index.html", "studio/index.html"]) {
-      expect(readFileSync(join(out, rel), "utf-8"), `${rel} footer must credit Bushiroad`).toContain("Bushiroad");
+    // Verify every top-level page shares the unified 3-group footer and credits Bushiroad alongside Riot Games, Pokemon, Bandai, and Konami.
+    for (const rel of ["index.html", "packs/index.html", "privacy/index.html", "docs/index.html", "studio/index.html", "inspect/index.html"]) {
+      const pageHtml = readFileSync(join(out, rel), "utf-8");
+      expect(pageHtml, `${rel} footer must credit Bushiroad`).toContain("Bushiroad");
+      expect(pageHtml, `${rel} must include unified 3-group footer-map`).toContain('class="footer-map"');
     }
+    expect(inspectHtml).toContain('<a href="/inspect/" aria-current="page">Vision debugger</a>');
+    expect(readFileSync(join(out, "docs", "index.html"), "utf-8")).toContain('<b>Project</b><a href="/docs/" aria-current="page">Docs</a>');
 
     const docsOverviewHtml = readFileSync(join(out, "docs", "index.html"), "utf-8");
     expect(docsOverviewHtml).not.toContain("Chrome Mode A");
@@ -1338,6 +1344,21 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
       }),
     );
     expect(() => bundleDeployMedia(badExtPosterDir, join(work, "dist-bad-ext-poster"))).toThrow(
+      /escapes --media directory/,
+    );
+
+    const badBridgePreviewDir = join(work, "media-bad-bridge-preview");
+    mkdirSync(join(badBridgePreviewDir, "games", "riftbound"), { recursive: true });
+    writeFileSync(join(badBridgePreviewDir, "games", "riftbound", "still.webp"), Buffer.from("ok"));
+    writeFileSync(
+      join(badBridgePreviewDir, "manifest.json"),
+      JSON.stringify({
+        defaultGame: "riftbound",
+        bridgeDeskPreview: "../../escape.mp4",
+        games: [{ id: "riftbound", label: "Riftbound", still: "games/riftbound/still.webp", cards: [] }],
+      }),
+    );
+    expect(() => bundleDeployMedia(badBridgePreviewDir, join(work, "dist-bad-bridge-preview"))).toThrow(
       /escapes --media directory/,
     );
 

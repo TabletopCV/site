@@ -3873,6 +3873,7 @@ packHostUrl.addEventListener("blur", () => {
 });
 
 packHostUrl.addEventListener("input", () => {
+  hostedExportToken += 1;
   if (!packHostResult.hidden) {
     packHostResult.hidden = true;
     packHostManifestUrl.textContent = "";

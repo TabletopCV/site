@@ -1681,7 +1681,7 @@
 
 .studio-host-input:user-invalid,
 .studio-host-input[aria-invalid="true"] {
-  border-color: var(--hold);
+  border-color: var(--error-fg);
 }
 
 .studio-host-error {

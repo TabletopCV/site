@@ -655,7 +655,7 @@ function renderDocsShell({
       <nav class="footer-map" aria-label="Footer">
         <p><b>Use it</b><a href="/studio/">Studio</a><a href="/packs/">Game packs</a><a href="/packs/#extension">Chrome extension</a></p>
         <p><b>Run it</b><a href="/docs/bridge/">OBS bridge</a><a href="/docs/serve/">Local API</a><a href="/docs/">Browser SDK</a><a href="/inspect/">Vision debugger</a></p>
-        <p><b>Project</b><a href="/docs/">Docs</a><a href="${escapeHtml(repoUrl)}" target="_blank" rel="noopener noreferrer">GitHub</a><a href="https://discord.gg/dsmmyU6RTG" target="_blank" rel="noopener noreferrer">Discord</a><a href="https://pypi.org/project/tabletopcv/" target="_blank" rel="noopener noreferrer">PyPI (v${escapeHtml(version)})</a><a href="https://www.npmjs.com/package/@tabletopcv/core" target="_blank" rel="noopener noreferrer">npm (@tabletopcv/core)</a><a href="/privacy/">Privacy</a><a href="/notices.txt">Third-party notices</a><a href="mailto:support@tabletop.cv">support@tabletop.cv</a></p>
+        <p><b>Project</b><a href="/docs/"${canonicalPath === "/docs/" ? ' aria-current="page"' : ""}>Docs</a><a href="${escapeHtml(repoUrl)}" target="_blank" rel="noopener noreferrer">GitHub</a><a href="https://discord.gg/dsmmyU6RTG" target="_blank" rel="noopener noreferrer">Discord</a><a href="https://pypi.org/project/tabletopcv/" target="_blank" rel="noopener noreferrer">PyPI (v${escapeHtml(version)})</a><a href="https://www.npmjs.com/package/@tabletopcv/core" target="_blank" rel="noopener noreferrer">npm (@tabletopcv/core)</a><a href="/privacy/">Privacy</a><a href="/notices.txt">Third-party notices</a><a href="mailto:support@tabletop.cv">support@tabletop.cv</a></p>
       </nav>
       <p class="footer-note">
         Apache-2.0 open source. Independent fan and developer toolkit; not endorsed by Wizards
@@ -764,7 +764,6 @@ export async function buildDocs({
   version: explicitVersion = null,
   outDir,
   repoUrl = "https://github.com/ryangswe/tabletopcv",
-  walkthroughMedia = null,
 }) {
   const docsSrcDir = join(docsRoot, "docs");
   const docsOutDir = join(outDir, "docs");
@@ -903,17 +902,7 @@ export async function buildDocs({
     };
 
     marked.use({ renderer });
-    let bodyHtml = marked.parse(rawMd);
-    if (slug === "start-here" && walkthroughMedia?.src) {
-      const posterAttr = walkthroughMedia.poster ? ` poster="${escapeHtml(walkthroughMedia.poster)}"` : "";
-      const walkthroughBlock = `<figure class="docs-walkthrough"><div class="tcv-video-shell"><video controls playsinline preload="metadata" width="1280" height="720"${posterAttr} src="${escapeHtml(walkthroughMedia.src)}"></video><button type="button" class="tcv-video-play" aria-label="Play 0:33 walkthrough video"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg></button></div><figcaption>0:33 walkthrough: from a card list and match video to live card hovers.</figcaption></figure>\n`;
-      const h1End = bodyHtml.indexOf("</h1>");
-      if (h1End >= 0) {
-        bodyHtml = `${bodyHtml.slice(0, h1End + 5)}\n${walkthroughBlock}${bodyHtml.slice(h1End + 5)}`;
-      } else {
-        bodyHtml = `${walkthroughBlock}${bodyHtml}`;
-      }
-    }
+    const bodyHtml = marked.parse(rawMd);
     const summary = extractSummary(rawMd);
     const h1Match = rawMd.match(/^#\s+(.+)$/m);
     const pageHeading = h1Match ? stripInlineMarkdown(h1Match[1]) : navTitle;

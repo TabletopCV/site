@@ -335,7 +335,7 @@
   }
 }
 
-/* Shared clickable walkthrough video shell (used on /#create and /docs/start-here/) */
+/* Shared clickable walkthrough video shell (used on /packs/#extension) */
 .tcv-video-shell {
   position: relative;
   border-radius: var(--radius-md);
