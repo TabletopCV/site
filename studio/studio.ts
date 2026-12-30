@@ -3844,8 +3844,13 @@ function setHostUrlError(message: string | null): void {
 
 let hostedExportToken = 0;
 
-function resetHostedPackUi(closeDisclosure: boolean, clearUrl = false): void {
+function cancelPendingHostedExport(): void {
   hostedExportToken += 1;
+  btnDownloadHostedZip.disabled = false;
+}
+
+function resetHostedPackUi(closeDisclosure: boolean, clearUrl = false): void {
+  cancelPendingHostedExport();
   setHostUrlError(null);
   if (clearUrl) packHostUrl.value = "";
   packHostResult.hidden = true;
@@ -3873,7 +3878,7 @@ packHostUrl.addEventListener("blur", () => {
 });
 
 packHostUrl.addEventListener("input", () => {
-  hostedExportToken += 1;
+  cancelPendingHostedExport();
   if (!packHostResult.hidden) {
     packHostResult.hidden = true;
     packHostManifestUrl.textContent = "";

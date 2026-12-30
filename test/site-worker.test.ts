@@ -921,6 +921,9 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(studioTs).not.toContain("innerHTML");
     expect(studioTs).toContain("!resolvedGameParam && activeSampleGames.has(\"riftbound\")");
     expect(studioTs).toContain("engineLoadToken");
+    expect(studioTs).toContain("function cancelPendingHostedExport()");
+    expect(studioTs).toMatch(/function cancelPendingHostedExport\(\)[\s\S]*?hostedExportToken \+= 1;[\s\S]*?btnDownloadHostedZip\.disabled = false;/);
+    expect(studioTs.match(/cancelPendingHostedExport\(\);/g)?.length).toBeGreaterThanOrEqual(2);
     expect(studioTs).toContain("analyzeVideo.onerror = () =>");
     expect(studioTs).not.toContain("loadRelease(");
     expect(studioTs).not.toContain("configureOrt");
