@@ -79,7 +79,7 @@ export function cspForPath(pathname: string): string {
       "script-src 'self' 'wasm-unsafe-eval'",
       "worker-src 'self' blob:",
       "connect-src 'self' https://huggingface.co/ https://*.hf.co",
-      "img-src 'self' blob: data: https://assets.riftsight.gg https://cards.scryfall.io https://assets.tcgdex.net https://cards.lorcast.io",
+      "img-src 'self' blob: data: https://assets.riftsight.gg https://cards.scryfall.io https://assets.tcgdex.net https://cards.lorcast.io https://cdn.kenbunshoku.com https://cdn.duelsight.com",
       "media-src 'self' blob:",
       "style-src 'self'",
       "font-src 'self'",

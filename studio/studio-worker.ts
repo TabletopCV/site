@@ -74,7 +74,7 @@ configureOrt({ wasmPaths: wasmBase, wasmThreads: 1 });
 
 // Pinned Hugging Face revisions for Pack v1 manifests (universal-v0.24) and shared universal v0.24 weights.
 const DEMO_V024_PACKS_BASE =
-  "https://huggingface.co/ryangdev/tabletopcv-demo-v024/resolve/de6086b95bb3ae8a9694f13c9f06a671f8488b65";
+  "https://huggingface.co/ryangdev/tabletopcv-demo-v024/resolve/6559a54e1a5aae57440b60dd542c310d7ff75661";
 const DEMO_V024_DATA_BASE =
   "https://huggingface.co/ryangdev/tabletopcv-demo-v024/resolve/40a58427f550b7c4d24fb1046281cca4423d9730";
 const DEMO_V020_BASE =
@@ -96,6 +96,8 @@ const ALLOWED_ART_HOSTS: ReadonlySet<string> = new Set([
   "cards.scryfall.io",
   "assets.tcgdex.net",
   "cards.lorcast.io",
+  "cdn.kenbunshoku.com",
+  "cdn.duelsight.com",
 ]);
 
 const PINNED_DETECTOR = {

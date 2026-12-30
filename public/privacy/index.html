@@ -161,9 +161,9 @@
             <strong>Why each permission is requested:</strong>
             <ul>
               <li>
-                <code>storage</code>: saves only your local extension settings and per-channel pack
-                preferences in <code>chrome.storage.local</code> (never synced to the cloud or sent
-                off-device).
+                <code>storage</code>: saves only your local extension settings, active game pack
+                selection, and optional Twitch category preferences in
+                <code>chrome.storage.local</code> (never synced to the cloud or sent off-device).
               </li>
               <li>
                 <code>https://www.youtube.com/*</code> and <code>https://www.twitch.tv/*</code>:
@@ -180,19 +180,17 @@
             </ul>
           </li>
           <li>
-            <strong>User-added Game Packs &amp; opt-in card art:</strong> The built-in Toy Card Game
-            demo works 100% offline with zero network calls. Adding a remote Game Pack by HTTPS URL
-            happens only after you enter or confirm a URL and approve the
+            <strong>User-added Game Packs &amp; card art hosts:</strong> Adding a remote Game Pack by
+            HTTPS URL happens only after you pick or paste a URL and approve the
             <strong>Consent Card</strong> showing every resolved HTTPS origin before any binary is
             downloaded. Packs contain static data only (card names and numerical embedding vectors;
             zero executable JavaScript, WebAssembly, or custom <code>.onnx</code> models). The
-            extension bundles zero third-party card artwork. If a pack declares an attributed HTTPS
+            extension bundles zero third-party card artwork. When a pack declares an attributed HTTPS
             card art host (<code>art.mode: "template"</code>), the Consent Card discloses that exact
-            host with a per-pack toggle: when enabled, your browser fetches the hovered card's image
-            directly from that approved HTTPS host inside the isolated tooltip frame with
+            host up front: once approved, your browser fetches the hovered card's image directly
+            from that approved HTTPS host inside the isolated tooltip frame with
             <code>referrerpolicy="no-referrer"</code> (no YouTube/Twitch URL or browsing history is
-            sent); unchecking card art or using a <code>namesOnly</code> pack makes zero external
-            image requests. Local folder packs never fall back to the network for pack binaries.
+            sent). Local folder packs never fall back to the network for pack binaries.
           </li>
           <li>
             <strong>Local storage and immediate deletion:</strong> Installed Game Packs are stored

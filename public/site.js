@@ -838,17 +838,9 @@ function initWalkthroughVideos() {
 // Centralized Community Packs directory (pinned to immutable Hugging Face commit SHAs).
 const TABLETOPCV_EXTENSION_ID = "";
 const EXT_ID_RE = /^[a-p]{32}$/;
-const HF_PACKS_BASE = "https://huggingface.co/ryangdev/tabletopcv-demo-v024/resolve/de6086b95bb3ae8a9694f13c9f06a671f8488b65";
+const HF_PACKS_BASE = "https://huggingface.co/ryangdev/tabletopcv-demo-v024/resolve/6559a54e1a5aae57440b60dd542c310d7ff75661";
 
 const PACK_DIRECTORY = {
-  toy: {
-    id: "toy-game",
-    name: "Toy Card Game",
-    cards: 20,
-    index: "Vector index",
-    art: "Names only",
-    url: "https://tabletop.cv/packs/toy/tabletopcv-pack.json",
-  },
   mtg: {
     id: "mtg",
     name: "Magic: The Gathering",
@@ -870,15 +862,15 @@ const PACK_DIRECTORY = {
     name: "Yu-Gi-Oh!",
     cards: 14639,
     index: "Vector index",
-    art: "Names only",
+    art: "DuelSight",
     url: `${HF_PACKS_BASE}/yugioh-pack.json`,
   },
   onepiece: {
     id: "onepiece",
     name: "One Piece",
-    cards: 5316,
+    cards: 5880,
     index: "Vector index + spatial",
-    art: "Names only",
+    art: "Kenbunshoku",
     url: `${HF_PACKS_BASE}/onepiece-pack.json`,
   },
   lorcana: {

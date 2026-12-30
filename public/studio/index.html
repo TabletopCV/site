@@ -86,7 +86,7 @@
               <option value="pokemon">Pokémon TCG · 19,800 cards</option>
               <option value="mtg">Magic: The Gathering · 54,091 cards</option>
               <option value="lorcana">Disney Lorcana · 3,515 cards</option>
-              <option value="onepiece">One Piece · 5,316 cards</option>
+              <option value="onepiece">One Piece · 5,880 cards</option>
               <option value="yugioh">Yu-Gi-Oh! · 14,639 cards</option>
               <option value="built" id="opt-built-pack" hidden>Built pack (in memory)</option>
               <option value="local-pack" id="opt-local-pack" hidden>Local pack folder</option>
@@ -465,7 +465,7 @@
                     <p class="studio-host-hint" id="pack-host-hint">Paste the public HTTPS folder URL where you will upload the 3 files (for example, https://you.github.io/my-game-pack/).</p>
                     <input id="pack-host-url" class="studio-input studio-host-input" type="url" placeholder="https://you.github.io/my-game-pack/" autocomplete="off" spellcheck="false" aria-describedby="pack-host-hint" aria-invalid="false">
                     <label class="studio-host-label" for="pack-host-art-template">Card art URL template (optional)</label>
-                    <p class="studio-host-hint" id="pack-host-art-hint">Optional public HTTPS image URL with <code>{cardId}</code> (for example, https://cdn.example.com/cards/{cardId}.webp). Leave blank for names only.</p>
+                    <p class="studio-host-hint" id="pack-host-art-hint">Public HTTPS image URL with <code>{cardId}</code> (for example, https://cdn.example.com/cards/{cardId}.webp) so viewers see full card artwork on hover.</p>
                     <input id="pack-host-art-template" class="studio-input studio-host-input" type="text" placeholder="https://cdn.example.com/cards/{cardId}.webp" autocomplete="off" spellcheck="false" aria-describedby="pack-host-art-hint">
                     <label class="studio-host-label" for="pack-host-art-attribution">Art credit (optional)</label>
                     <input id="pack-host-art-attribution" class="studio-input studio-host-input" type="text" maxlength="80" placeholder="Card art via your community database" autocomplete="off" spellcheck="false">
@@ -497,7 +497,7 @@
               </div>
             </div>
             <p class="studio-footnote">
-              Builds a names-only pack on your device. No card artwork is copied or uploaded.
+              Builds a verified index on your device without copying or uploading card artwork.
               Open it in Studio, run OBS overlays with <code>tabletopcv bridge</code>, serve it with
               <code>tabletopcv serve</code>, or host it online.
             </p>
