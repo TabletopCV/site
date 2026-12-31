@@ -909,7 +909,7 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(html).not.toContain("card.rotated");
     expect(html).toContain('href="/docs/commands/"');
     expect(html).toContain("@tabletopcv/core");
-    expect(html).toContain("v0.24.0");
+    expect(html).toContain("v0.25.0");
     expect(html).not.toContain("v0.20.0");
     expect(html).toContain('href="/packs/#extension"');
     expect(html).not.toContain("pre-store");
@@ -1163,7 +1163,7 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
       expect(runsWorkerFirst(protectedPath), `${protectedPath} must invoke Worker`).toBe(true);
     }
 
-    // Pure static assets bypass the Worker (served directly by Assets with _headers and _redirects).
+    // Pure static assets bypass the Worker (served directly by Assets with _headers).
     for (const staticPath of [
       "/fonts/inter-latin-wght-normal.woff2",
       "/site.css",
@@ -1217,7 +1217,7 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(existsSync(join(out, "studio", "index.html"))).toBe(true);
     expect(existsSync(join(out, "inspect", "index.html"))).toBe(true);
     expect(existsSync(join(out, "_headers"))).toBe(true);
-    expect(existsSync(join(out, "_redirects"))).toBe(true);
+    expect(existsSync(join(out, "_redirects"))).toBe(false);
     const headersText = readFileSync(join(out, "_headers"), "utf-8");
     expect(headersText).toContain("X-Content-Type-Options: nosniff");
     expect(headersText).toContain("Referrer-Policy: no-referrer");
@@ -1225,10 +1225,6 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(headersText).toContain("X-Robots-Tag: noindex, nofollow");
     expect(headersText).toContain("Cache-Control: public, max-age=31536000, immutable");
     expect(headersText).toContain("Cache-Control: public, max-age=60");
-    const redirectsText = readFileSync(join(out, "_redirects"), "utf-8");
-    for (const host of ["www.tabletop.cv", "tabletopcv.com", "www.tabletopcv.com"]) {
-      expect(redirectsText).toContain(`https://${host}/* https://tabletop.cv/:splat 301`);
-    }
     expect(existsSync(join(out, "notices.txt"))).toBe(true);
     expect(existsSync(join(out, "favicon.svg"))).toBe(true);
     expect(existsSync(join(out, "og-image.png"))).toBe(true);
