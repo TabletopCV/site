@@ -89,6 +89,10 @@ const VALID_DETECTOR_BYTES = 9_117_668;
 const VALID_RECOGNIZER_BYTES = 22_331_558;
 const VALID_DETECTOR_URL =
   "https://huggingface.co/ryangdev/tabletopcv-demo-v024/resolve/cd45988135f63c0c16e6f5b4bad4c9fff4045a86/yolox_s_quad_v33_960x544-int8w.onnx";
+const VALID_RECOGNIZER_URL =
+  "https://huggingface.co/ryangdev/tabletopcv-demo-v024/resolve/40a58427f550b7c4d24fb1046281cca4423d9730/recognizer.onnx";
+const LEGACY_DETECTOR_URL =
+  "https://huggingface.co/ryangdev/tabletopcv-demo-v024/resolve/40a58427f550b7c4d24fb1046281cca4423d9730/detector.onnx";
 const VALID_DETECTOR_SHA = "6900232caf0525293bbd6560b6d41ac6beb04a42c2a7a60eea12f778fdc2219b";
 const VALID_RECOGNIZER_SHA = "705cf597f61d9723bd7d7271cd9834b684119fbf9d1bd318743b1eb6fe4391f8";
 
@@ -781,6 +785,205 @@ describe("studio-worker", () => {
     });
     await w.waitFor((m) => "requestId" in m && m.requestId === 1 && m.type !== "progress");
     expect(deleteMock).toHaveBeenCalledWith(VALID_DETECTOR_URL);
+  });
+
+  it("prunes superseded detector.onnx on warm cache hit, keeps active weights, and prunes once across release", async () => {
+    const store = new Map<string, Uint8Array>([
+      [LEGACY_DETECTOR_URL, new Uint8Array([1, 2, 3, 4])],
+      [VALID_DETECTOR_URL, new Uint8Array(VALID_DETECTOR_BYTES)],
+      [VALID_RECOGNIZER_URL, new Uint8Array(VALID_RECOGNIZER_BYTES)],
+    ]);
+    const openedCaches: string[] = [];
+    const deleteMock = vi.fn(async (url: string) => store.delete(url));
+    const fakeCaches = {
+      async open(name: string) {
+        openedCaches.push(name);
+        return {
+          async match(url: string) {
+            const bytes = store.get(url);
+            return bytes ? new Response(new Uint8Array(bytes), { status: 200 }) : undefined;
+          },
+          delete: deleteMock,
+          async put(url: string, res: Response) {
+            store.set(url, new Uint8Array(await res.arrayBuffer()));
+          },
+        };
+      },
+    };
+
+    const riftbound = makePackManifest("riftbound");
+    const pokemon = makePackManifest("pokemon");
+    const fetchedUrls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        fetchedUrls.push(url);
+        if (url.endsWith("riftbound-pack.json")) return new Response(JSON.stringify(riftbound.manifest), { status: 200 });
+        if (url.includes("/riftbound/catalog.json")) return new Response(new Uint8Array(riftbound.catBytes), { status: 200 });
+        if (url.includes("/riftbound/bank.bin")) return new Response(new Uint8Array(riftbound.bankBytes), { status: 200 });
+        if (url.endsWith("pokemon-pack.json")) return new Response(JSON.stringify(pokemon.manifest), { status: 200 });
+        if (url.includes("/pokemon/catalog.json")) return new Response(new Uint8Array(pokemon.catBytes), { status: 200 });
+        if (url.includes("/pokemon/bank.bin")) return new Response(new Uint8Array(pokemon.bankBytes), { status: 200 });
+        throw new Error(`Unexpected network fetch ${url}`);
+      }),
+    );
+
+    const w = await bootWorker({ caches: fakeCaches });
+    w.send({
+      type: "ensureEngine",
+      requestId: 1,
+      sessionToken: 1,
+      target: { kind: "remote", key: "riftbound" },
+      boostLines: [],
+    });
+    const ready1 = await w.waitFor((m) => "requestId" in m && m.requestId === 1 && m.type !== "progress");
+    expect(ready1.type).toBe("engineReady");
+    expect(fetchedUrls).not.toContain(VALID_DETECTOR_URL);
+    expect(fetchedUrls).not.toContain(VALID_RECOGNIZER_URL);
+    expect(openedCaches.length).toBeGreaterThan(0);
+    expect(openedCaches.every((name) => name === "tabletopcv-studio-v1")).toBe(true);
+    expect(deleteMock).toHaveBeenCalledTimes(1);
+    expect(deleteMock).toHaveBeenCalledWith(LEGACY_DETECTOR_URL);
+    expect(store.has(LEGACY_DETECTOR_URL)).toBe(false);
+    expect(store.has(VALID_DETECTOR_URL)).toBe(true);
+    expect(store.has(VALID_RECOGNIZER_URL)).toBe(true);
+    expect(mockState.detectorCreateCount).toBe(1);
+
+    // Releasing clears cachedDetector so the next ensureEngine re-enters ensureDetector(),
+    // confirming the once-per-worker pruning guard skips redundant CacheStorage deletes.
+    w.send({ type: "release" });
+    w.send({
+      type: "ensureEngine",
+      requestId: 2,
+      sessionToken: 2,
+      target: { kind: "remote", key: "pokemon" },
+      boostLines: [],
+    });
+    const ready2 = await w.waitFor((m) => "requestId" in m && m.requestId === 2 && m.type !== "progress");
+    expect(ready2.type).toBe("engineReady");
+    expect(mockState.detectorCreateCount).toBe(2);
+    expect(deleteMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores caches.open errors during CacheStorage pruning", async () => {
+    const riftbound = makePackManifest("riftbound");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith("riftbound-pack.json")) return new Response(JSON.stringify(riftbound.manifest), { status: 200 });
+        if (url.includes("/riftbound/catalog.json")) return new Response(new Uint8Array(riftbound.catBytes), { status: 200 });
+        if (url.includes("/riftbound/bank.bin")) return new Response(new Uint8Array(riftbound.bankBytes), { status: 200 });
+        if (url === VALID_DETECTOR_URL) return new Response(new Uint8Array(VALID_DETECTOR_BYTES), { status: 200 });
+        if (url === VALID_RECOGNIZER_URL) return new Response(new Uint8Array(VALID_RECOGNIZER_BYTES), { status: 200 });
+        throw new Error(`Unexpected URL ${url}`);
+      }),
+    );
+
+    const w = await bootWorker({
+      caches: {
+        open() {
+          return Promise.reject(new DOMException("Blocked", "SecurityError"));
+        },
+      },
+    });
+    w.send({
+      type: "ensureEngine",
+      requestId: 1,
+      sessionToken: 1,
+      target: { kind: "remote", key: "riftbound" },
+      boostLines: [],
+    });
+    expect((await w.waitFor((m) => "requestId" in m && m.requestId === 1 && m.type !== "progress")).type).toBe(
+      "engineReady",
+    );
+  });
+
+  it("ignores synchronous cache.delete throws during CacheStorage pruning", async () => {
+    const riftbound = makePackManifest("riftbound");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith("riftbound-pack.json")) return new Response(JSON.stringify(riftbound.manifest), { status: 200 });
+        if (url.includes("/riftbound/catalog.json")) return new Response(new Uint8Array(riftbound.catBytes), { status: 200 });
+        if (url.includes("/riftbound/bank.bin")) return new Response(new Uint8Array(riftbound.bankBytes), { status: 200 });
+        if (url === VALID_DETECTOR_URL) return new Response(new Uint8Array(VALID_DETECTOR_BYTES), { status: 200 });
+        if (url === VALID_RECOGNIZER_URL) return new Response(new Uint8Array(VALID_RECOGNIZER_BYTES), { status: 200 });
+        throw new Error(`Unexpected URL ${url}`);
+      }),
+    );
+
+    const w = await bootWorker({
+      caches: {
+        async open() {
+          return {
+            async match() {
+              return undefined;
+            },
+            delete() {
+              throw new Error("Quota error");
+            },
+            async put() {},
+          };
+        },
+      },
+    });
+    w.send({
+      type: "ensureEngine",
+      requestId: 1,
+      sessionToken: 1,
+      target: { kind: "remote", key: "riftbound" },
+      boostLines: [],
+    });
+    expect((await w.waitFor((m) => "requestId" in m && m.requestId === 1 && m.type !== "progress")).type).toBe(
+      "engineReady",
+    );
+  });
+
+  it("retains superseded detector.onnx in CacheStorage when Quad-S v3.3 download fails", async () => {
+    const riftbound = makePackManifest("riftbound");
+    const store = new Map<string, Uint8Array>([[LEGACY_DETECTOR_URL, new Uint8Array([9, 8, 7])]]);
+    const deleteMock = vi.fn(async (url: string) => store.delete(url));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith("riftbound-pack.json")) return new Response(JSON.stringify(riftbound.manifest), { status: 200 });
+        if (url.includes("/riftbound/catalog.json")) return new Response(new Uint8Array(riftbound.catBytes), { status: 200 });
+        if (url.includes("/riftbound/bank.bin")) return new Response(new Uint8Array(riftbound.bankBytes), { status: 200 });
+        if (url === VALID_DETECTOR_URL) return new Response("upstream error", { status: 500 });
+        if (url === VALID_RECOGNIZER_URL) return new Response(new Uint8Array(VALID_RECOGNIZER_BYTES), { status: 200 });
+        throw new Error(`Unexpected URL ${url}`);
+      }),
+    );
+
+    const w = await bootWorker({
+      caches: {
+        async open() {
+          return {
+            async match(url: string) {
+              const bytes = store.get(url);
+              return bytes ? new Response(new Uint8Array(bytes), { status: 200 }) : undefined;
+            },
+            delete: deleteMock,
+            async put() {},
+          };
+        },
+      },
+    });
+    w.send({
+      type: "ensureEngine",
+      requestId: 1,
+      sessionToken: 1,
+      target: { kind: "remote", key: "riftbound" },
+      boostLines: [],
+    });
+    const errRes = await w.waitFor((m) => "requestId" in m && m.requestId === 1 && m.type !== "progress");
+    expect(errRes.type).toBe("error");
+    expect(deleteMock).not.toHaveBeenCalledWith(LEGACY_DETECTOR_URL);
+    expect(store.has(LEGACY_DETECTOR_URL)).toBe(true);
   });
 
   it("evicts remote bundles past LRU limit 2, falls back to WASM on build error, and surfaces hosted-zip exceptions", async () => {
