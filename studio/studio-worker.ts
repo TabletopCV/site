@@ -265,7 +265,13 @@ let workQueue: Promise<void> = Promise.resolve();
 // mismatch" / "Session already started" and falls back to single-threaded CPU WASM). Serialize
 // session creation while keeping network downloads parallel.
 let sessionInitQueue: Promise<void> = Promise.resolve();
+// Superseded model URLs that earlier Studio builds cached in STUDIO_CACHE_NAME.
+const SUPERSEDED_CACHE_URLS: readonly string[] = [
+  `${DEMO_V024_DATA_BASE}/detector.onnx`,
+];
+
 const STUDIO_CACHE_NAME = "tabletopcv-studio-v1";
+let prunedSupersededCaches = false;
 
 function withSerializedSessionInit<T>(fn: () => Promise<T>): Promise<T> {
   const run = sessionInitQueue.then(fn, fn);
@@ -358,6 +364,24 @@ async function deleteCachedBytes(url: string): Promise<void> {
     await cache.delete(url);
   } catch {
     // Ignore cache storage deletion errors.
+  }
+}
+
+async function pruneSupersededCachedBytes(): Promise<void> {
+  if (prunedSupersededCaches) return;
+  prunedSupersededCaches = true;
+  try {
+    if (typeof caches === "undefined") return;
+    const cache = await caches.open(STUDIO_CACHE_NAME);
+    await Promise.all(
+      SUPERSEDED_CACHE_URLS.map((url) =>
+        Promise.resolve()
+          .then(() => cache.delete(url))
+          .catch(() => false),
+      ),
+    );
+  } catch {
+    // Ignore cache storage deletion or restricted private-browsing errors.
   }
 }
 
@@ -642,6 +666,7 @@ async function ensureDetector(
       }
       cachedDetector = det;
       modelCache.detectors.set(PINNED_DETECTOR.sha256, det);
+      await pruneSupersededCachedBytes();
       return det;
     },
     { onProgress, onBytes, signal },

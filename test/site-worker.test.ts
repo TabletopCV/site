@@ -912,6 +912,7 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(html).toContain("v0.24.0");
     expect(html).not.toContain("v0.20.0");
     expect(html).toContain('href="/packs/#extension"');
+    expect(html).not.toContain("pre-store");
     expect(html).not.toContain("Open replay inspector");
     expect(html).not.toContain("Replay inspector");
     expect(html).not.toContain("Build in Studio");
@@ -951,7 +952,10 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(packsHtml).toContain("Watching a stream");
     expect(packsHtml).toContain("Bringing your own game");
     expect(packsHtml).toContain("https://tabletop.cv/extension");
+    expect(packsHtml).toContain("https://chromewebstore.google.com/detail/tabletopcv/hhlmlndaafgjmhbppodgmhebpjbpofaf");
     expect(packsHtml).toContain("https://github.com/TabletopCV/tabletopcv/tree/main/extension");
+    expect(packsHtml).not.toContain("pre-store");
+    expect(packsHtml).not.toContain("listing is queued");
     expect(packsHtml).toContain("Hugging Face Datasets, GitHub Pages, or object storage");
     expect(packsHtml).not.toContain("GitHub Releases");
     expect(packsHtml).not.toContain("Build and verify in one command");
