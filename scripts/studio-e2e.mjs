@@ -43,7 +43,8 @@ const CONTENT_TYPES = {
 };
 
 const HF_MOCK_PREFIX = "https://huggingface.co/ryangdev/tabletopcv-demo-v024/resolve/";
-const PINNED_DETECTOR_SHA256 = "ff70a77cf4422baf2eff77f7d927f8315b116185003079d4ed58286451c32f03";
+const PINNED_DETECTOR_FILE = "yolox_s_quad_v33_960x544-int8w.onnx";
+const PINNED_DETECTOR_SHA256 = "6900232caf0525293bbd6560b6d41ac6beb04a42c2a7a60eea12f778fdc2219b";
 const PINNED_RECOGNIZER_SHA256 = "705cf597f61d9723bd7d7271cd9834b684119fbf9d1bd318743b1eb6fe4391f8";
 
 function findChrome(explicitPath) {
@@ -69,11 +70,11 @@ function sha256File(filePath) {
 function findLocalWeights(explicitDir) {
   const dirs = [
     explicitDir,
-    join(homedir(), "Downloads", "tabletopcv-v024-weights"),
+    join(homedir(), "Downloads", "tabletopcv-v025-weights"),
     join(homedir(), "Downloads", "cardvision-weights"),
   ].filter(Boolean);
   for (const dir of dirs) {
-    const det = join(dir, "yolox_s_quad_v3_960x544-int8w.onnx");
+    const det = join(dir, PINNED_DETECTOR_FILE);
     const rec = join(dir, "universal_dinov2_s_spatial.onnx");
     if (existsSync(det) && existsSync(rec)) {
       if (sha256File(det) === PINNED_DETECTOR_SHA256 && sha256File(rec) === PINNED_RECOGNIZER_SHA256) {
@@ -231,7 +232,7 @@ async function startSiteServer({ distDir, weights, mockPack, tempDir }) {
           mockRes = makeRangeResponse(mockPack.bankPath, "application/octet-stream", req.method ?? "GET", req.headers.range);
         } else if (name === "spatial.bin" && mockPack?.spatialPath) {
           mockRes = makeRangeResponse(mockPack.spatialPath, "application/octet-stream", req.method ?? "GET", req.headers.range);
-        } else if (name === "detector.onnx" && weights) {
+        } else if (name === PINNED_DETECTOR_FILE && weights) {
           mockRes = makeRangeResponse(weights.detector, "application/octet-stream", req.method ?? "GET", req.headers.range);
         } else if (name === "recognizer.onnx" && weights) {
           mockRes = makeRangeResponse(weights.recognizer, "application/octet-stream", req.method ?? "GET", req.headers.range);
@@ -411,7 +412,7 @@ function mockRedirectTarget(url, origin, hasWeights, hasMockPack) {
   if (url.endsWith("/catalog.json") && hasMockPack) return `${origin}/__e2e_mock/catalog.json`;
   if (url.endsWith("/bank.bin") && hasMockPack) return `${origin}/__e2e_mock/bank.bin`;
   if (url.endsWith("/spatial.bin") && hasMockPack) return `${origin}/__e2e_mock/spatial.bin`;
-  if (url.endsWith("/detector.onnx") && hasWeights) return `${origin}/__e2e_mock/detector.onnx`;
+  if (url.endsWith(`/${PINNED_DETECTOR_FILE}`) && hasWeights) return `${origin}/__e2e_mock/${PINNED_DETECTOR_FILE}`;
   if (url.endsWith("/recognizer.onnx") && hasWeights) return `${origin}/__e2e_mock/recognizer.onnx`;
   return null;
 }
@@ -1224,7 +1225,7 @@ async function run() {
       const onRwPaused = async (params, sid) => {
         if (sid !== rwSid) return;
         const url = params.request?.url ?? "";
-        if (url.includes("riftbound-pack.json") || url.includes("recognizer.onnx") || url.includes("detector.onnx")) {
+        if (url.includes("riftbound-pack.json") || url.includes("recognizer.onnx") || url.includes(PINNED_DETECTOR_FILE)) {
           rwPaused.push(params.requestId);
           return;
         }

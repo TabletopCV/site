@@ -87,7 +87,9 @@ function resetMockState(): void {
 
 const VALID_DETECTOR_BYTES = 9_117_668;
 const VALID_RECOGNIZER_BYTES = 22_331_558;
-const VALID_DETECTOR_SHA = "ff70a77cf4422baf2eff77f7d927f8315b116185003079d4ed58286451c32f03";
+const VALID_DETECTOR_URL =
+  "https://huggingface.co/ryangdev/tabletopcv-demo-v024/resolve/cd45988135f63c0c16e6f5b4bad4c9fff4045a86/yolox_s_quad_v33_960x544-int8w.onnx";
+const VALID_DETECTOR_SHA = "6900232caf0525293bbd6560b6d41ac6beb04a42c2a7a60eea12f778fdc2219b";
 const VALID_RECOGNIZER_SHA = "705cf597f61d9723bd7d7271cd9834b684119fbf9d1bd318743b1eb6fe4391f8";
 
 const makePackManifest = (
@@ -388,7 +390,7 @@ describe("studio-worker", () => {
       if (url.includes("/riftbound/bank.bin")) {
         return new Response(new Uint8Array(riftbound.bankBytes), { status: 200 });
       }
-      if (url.endsWith("detector.onnx")) {
+      if (url === VALID_DETECTOR_URL) {
         return new Response(new Uint8Array(VALID_DETECTOR_BYTES), { status: 200 });
       }
       if (url.endsWith("recognizer.onnx")) {
@@ -475,7 +477,7 @@ describe("studio-worker", () => {
         if (url.includes("/pokemon/bank.bin")) return new Response(new Uint8Array(pokemon.bankBytes), { status: 200 });
         if (url.includes("/riftbound/catalog.json")) return new Response(new Uint8Array(riftbound.catBytes), { status: 200 });
         if (url.includes("/riftbound/bank.bin")) return new Response(new Uint8Array(riftbound.bankBytes), { status: 200 });
-        if (url.endsWith("detector.onnx")) return new Response(new Uint8Array(VALID_DETECTOR_BYTES), { status: 200 });
+        if (url === VALID_DETECTOR_URL) return new Response(new Uint8Array(VALID_DETECTOR_BYTES), { status: 200 });
         if (url.endsWith("recognizer.onnx")) return new Response(new Uint8Array(VALID_RECOGNIZER_BYTES), { status: 200 });
         throw new Error(`Unexpected URL ${url}`);
       }),
@@ -517,7 +519,7 @@ describe("studio-worker", () => {
         if (url.endsWith("riftbound-pack.json")) return new Response(JSON.stringify(riftbound.manifest), { status: 200 });
         if (url.includes("/catalog.json")) return new Response(new Uint8Array(riftbound.catBytes), { status: 200 });
         if (url.includes("/bank.bin")) return new Response(new Uint8Array(riftbound.bankBytes), { status: 200 });
-        if (url.endsWith("detector.onnx")) return new Response(new Uint8Array(VALID_DETECTOR_BYTES), { status: 200 });
+        if (url === VALID_DETECTOR_URL) return new Response(new Uint8Array(VALID_DETECTOR_BYTES), { status: 200 });
         if (url.endsWith("recognizer.onnx")) return new Response(new Uint8Array(VALID_RECOGNIZER_BYTES), { status: 200 });
         throw new Error(`Unexpected URL ${url}`);
       }),
@@ -568,7 +570,7 @@ describe("studio-worker", () => {
         if (url.endsWith("riftbound-pack.json")) return new Response(JSON.stringify(riftbound.manifest), { status: 200 });
         if (url.includes("/catalog.json")) return new Response(new Uint8Array(riftbound.catBytes), { status: 200 });
         if (url.includes("/bank.bin")) return new Response(new Uint8Array(riftbound.bankBytes), { status: 200 });
-        if (url.endsWith("detector.onnx")) return new Response(new Uint8Array(VALID_DETECTOR_BYTES), { status: 200 });
+        if (url === VALID_DETECTOR_URL) return new Response(new Uint8Array(VALID_DETECTOR_BYTES), { status: 200 });
         if (url.endsWith("recognizer.onnx")) return new Response(new Uint8Array(VALID_RECOGNIZER_BYTES), { status: 200 });
         throw new Error(`Unexpected URL ${url}`);
       }),
@@ -625,7 +627,7 @@ describe("studio-worker", () => {
         if (url.endsWith("riftbound-pack.json")) return new Response(JSON.stringify(riftbound.manifest), { status: 200 });
         if (url.includes("/riftbound/catalog.json")) return new Response(new Uint8Array(riftbound.catBytes), { status: 200 });
         if (url.includes("/riftbound/bank.bin")) return new Response(new Uint8Array(riftbound.bankBytes), { status: 200 });
-        if (url.endsWith("detector.onnx")) return new Response(new Uint8Array(VALID_DETECTOR_BYTES), { status: 200 });
+        if (url === VALID_DETECTOR_URL) return new Response(new Uint8Array(VALID_DETECTOR_BYTES), { status: 200 });
         if (url.endsWith("recognizer.onnx")) return new Response(new Uint8Array(VALID_RECOGNIZER_BYTES), { status: 200 });
         if (url === spatialUrl) {
           throw new DOMException("aborted", "AbortError");
@@ -664,7 +666,7 @@ describe("studio-worker", () => {
       if (url.endsWith("pokemon-pack.json")) return new Response(JSON.stringify(pokemon.manifest), { status: 200 });
       if (url.includes("/pokemon/catalog.json")) return new Response(new Uint8Array(pokemon.catBytes), { status: 200 });
       if (url.includes("/pokemon/bank.bin")) return new Response(new Uint8Array(pokemon.bankBytes), { status: 200 });
-      if (url.endsWith("detector.onnx")) return new Response(new Uint8Array(VALID_DETECTOR_BYTES), { status: 200 });
+      if (url === VALID_DETECTOR_URL) return new Response(new Uint8Array(VALID_DETECTOR_BYTES), { status: 200 });
       if (url.endsWith("recognizer.onnx")) return new Response(new Uint8Array(VALID_RECOGNIZER_BYTES), { status: 200 });
       if (url === spatialUrl) {
         if (mockState.spatialFetchBehavior) {
@@ -763,7 +765,7 @@ describe("studio-worker", () => {
         if (url.endsWith("riftbound-pack.json")) return new Response(JSON.stringify(riftbound.manifest), { status: 200 });
         if (url.includes("/catalog.json")) return new Response(new Uint8Array(riftbound.catBytes), { status: 200 });
         if (url.includes("/bank.bin")) return new Response(new Uint8Array(riftbound.bankBytes), { status: 200 });
-        if (url.endsWith("detector.onnx")) return new Response(new Uint8Array(VALID_DETECTOR_BYTES), { status: 200 });
+        if (url === VALID_DETECTOR_URL) return new Response(new Uint8Array(VALID_DETECTOR_BYTES), { status: 200 });
         if (url.endsWith("recognizer.onnx")) return new Response(new Uint8Array(VALID_RECOGNIZER_BYTES), { status: 200 });
         throw new Error(`Unexpected URL ${url}`);
       }),
@@ -778,7 +780,7 @@ describe("studio-worker", () => {
       boostLines: [],
     });
     await w.waitFor((m) => "requestId" in m && m.requestId === 1 && m.type !== "progress");
-    expect(deleteMock).toHaveBeenCalledWith(expect.stringContaining("detector.onnx"));
+    expect(deleteMock).toHaveBeenCalledWith(VALID_DETECTOR_URL);
   });
 
   it("evicts remote bundles past LRU limit 2, falls back to WASM on build error, and surfaces hosted-zip exceptions", async () => {
@@ -800,7 +802,7 @@ describe("studio-worker", () => {
           if (url.includes(`/${key}/catalog.json`)) return new Response(new Uint8Array(pack.catBytes), { status: 200 });
           if (url.includes(`/${key}/bank.bin`)) return new Response(new Uint8Array(pack.bankBytes), { status: 200 });
         }
-        if (url.endsWith("detector.onnx")) return new Response(new Uint8Array(VALID_DETECTOR_BYTES), { status: 200 });
+        if (url === VALID_DETECTOR_URL) return new Response(new Uint8Array(VALID_DETECTOR_BYTES), { status: 200 });
         if (url.endsWith("recognizer.onnx")) return new Response(new Uint8Array(VALID_RECOGNIZER_BYTES), { status: 200 });
         throw new Error(`Unexpected URL ${url}`);
       }),

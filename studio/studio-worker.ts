@@ -78,7 +78,8 @@ const wasmBase =
     : "/lib/";
 configureOrt({ wasmPaths: wasmBase, wasmThreads: 1 });
 
-// Pinned Hugging Face revisions for Pack v1 manifests (universal-v0.24) and shared universal v0.24 weights.
+// Pinned Hugging Face revisions for Pack v1 manifests (universal-v0.24), shared recognizer weights,
+// and the Quad-S v3.3 detector.
 const DEMO_V024_PACKS_BASE =
   "https://huggingface.co/ryangdev/tabletopcv-demo-v024/resolve/6559a54e1a5aae57440b60dd542c310d7ff75661";
 const DEMO_V024_DATA_BASE =
@@ -106,9 +107,10 @@ const ALLOWED_ART_HOSTS: ReadonlySet<string> = new Set([
   "cdn.duelsight.com",
 ]);
 
+// Quad-S v3.3 (YOLOX-S 960x544 int8w), pinned to its own immutable Hugging Face commit.
 const PINNED_DETECTOR = {
-  url: `${DEMO_V024_DATA_BASE}/detector.onnx`,
-  sha256: "ff70a77cf4422baf2eff77f7d927f8315b116185003079d4ed58286451c32f03",
+  url: "https://huggingface.co/ryangdev/tabletopcv-demo-v024/resolve/cd45988135f63c0c16e6f5b4bad4c9fff4045a86/yolox_s_quad_v33_960x544-int8w.onnx",
+  sha256: "6900232caf0525293bbd6560b6d41ac6beb04a42c2a7a60eea12f778fdc2219b",
   bytes: 9_117_668,
   settings: {
     inputName: "images",
