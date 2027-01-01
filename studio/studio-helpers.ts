@@ -74,13 +74,19 @@ export function isInVideoControlsBand(
 }
 
 /**
- * Re-match `selectedBoxIdx` to the current frame's boxes by `selectedCardId` so a shifted
- * array index never highlights the wrong card after a live frame update.
+ * Re-match `selectedBoxIdx` to the current frame's boxes, preferring `selectedRawCardId`
+ * (the unmodified model-detected ID) so edited cards do not jump to another card sharing the
+ * same replacement ID, then falling back to `selectedCardId`.
  */
 export function reconcileSelectedBoxIndex(
-  boxes: readonly { readonly cardId: string | null }[],
+  boxes: readonly { readonly cardId: string | null; readonly rawCardId?: string | null }[],
   selectedCardId: string | null,
+  selectedRawCardId: string | null = null,
 ): number | null {
+  if (selectedRawCardId) {
+    const rawIdx = boxes.findIndex((b) => (b.rawCardId ?? b.cardId) === selectedRawCardId);
+    if (rawIdx >= 0) return rawIdx;
+  }
   if (!selectedCardId) return null;
   const idx = boxes.findIndex((b) => b.cardId === selectedCardId);
   return idx >= 0 ? idx : null;
@@ -413,7 +419,7 @@ export function groupDecklistEntries(appearances: readonly CardAppearance[]): De
     }));
 }
 
-/** Format deduplicated YouTube description timestamps starting at `0:00`. */
+/** Format deduplicated, strictly ascending YouTube description chapters starting at `0:00`. */
 export function formatYoutubeTimestamps(
   appearances: readonly CardAppearance[],
   openingWindowSec: number = OPENING_BOARD_WINDOW_SEC,
@@ -425,6 +431,8 @@ export function formatYoutubeTimestamps(
   if (first.kind === "card" && first.tSec >= 1) {
     lines.push("0:00 Match start");
   }
+  let lastStamp = "";
+  let lastWasOpening = false;
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i]!;
     if (row.kind === "opening") {
@@ -434,12 +442,322 @@ export function formatYoutubeTimestamps(
         .join(", ");
       const extra = row.appearances.length > 4 ? ` (+${row.appearances.length - 4} more)` : "";
       lines.push(`0:00 On the table at start: ${names}${extra}`);
+      lastStamp = "0:00";
+      lastWasOpening = true;
     } else {
-      const stamp = i === 0 && row.tSec < 1 ? "0:00" : formatShortTime(row.tSec);
-      lines.push(`${stamp} ${row.appearance.name ?? row.appearance.cardId}`);
+      let stamp = i === 0 && row.tSec < 1 ? "0:00" : formatShortTime(row.tSec);
+      const label = (row.appearance.name ?? row.appearance.cardId).trim();
+      if (lastWasOpening && stamp === "0:00") {
+        stamp = "0:01";
+      }
+      if (stamp === lastStamp && lines.length > 0 && !lastWasOpening) {
+        lines[lines.length - 1] = `${lines[lines.length - 1]}, ${label}`;
+      } else {
+        lines.push(`${stamp} ${label}`);
+        lastStamp = stamp;
+        lastWasOpening = false;
+      }
     }
   }
   return lines.join("\n");
+}
+
+export type CardCorrection =
+  | {
+      readonly kind: "replace";
+      readonly originalCardId: string;
+      readonly originalName: string;
+      readonly targetCardId: string;
+      readonly targetName: string;
+    }
+  | {
+      readonly kind: "dismiss";
+      readonly originalCardId: string;
+      readonly originalName: string;
+    };
+
+export type CardCorrectionMap = ReadonlyMap<string, CardCorrection>;
+
+export interface CardCatalogChoice {
+  readonly cardId: string;
+  readonly name: string;
+}
+
+const CONTROL_OR_BIDI_RE = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g;
+const MAX_CUSTOM_CARD_NAME_LENGTH = 80;
+const SMALL_CATALOG_BROWSE_THRESHOLD = 50;
+const CUSTOM_CARD_ID_PREFIX = "CUSTOM:";
+
+/** Build a unique synthetic card ID for a custom-named replacement so two custom fixes never collide. */
+export function makeCustomCardId(originalCardId: string): string {
+  return `${CUSTOM_CARD_ID_PREFIX}${originalCardId}`;
+}
+
+/** Return true when `cardId` represents a user-entered custom card name rather than a catalog ID. */
+export function isCustomCardId(cardId: string | null | undefined): boolean {
+  return typeof cardId === "string" && (cardId === "CUSTOM" || cardId.startsWith(CUSTOM_CARD_ID_PREFIX));
+}
+
+/** Format a card ID for compact UI or export display, hiding internal `CUSTOM:` disambiguation suffixes. */
+export function displayCardIdLabel(cardId: string | null | undefined, customLabel = "Custom"): string {
+  if (!cardId) return "";
+  return isCustomCardId(cardId) ? customLabel : cardId;
+}
+
+/** Sanitize a free-text custom card name entered during 1-click card correction. */
+export function sanitizeCustomCardName(raw: string): string {
+  return raw
+    .replace(CONTROL_OR_BIDI_RE, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, MAX_CUSTOM_CARD_NAME_LENGTH)
+    .trim();
+}
+
+/**
+ * Fast ranked search over a game's `[cardId, name]` catalog entries (handles 50K+ cards).
+ * Caps duplicate printings of the exact same card name unless the query matches the card ID.
+ */
+export function searchCardCatalog(
+  entries: readonly (readonly [string, string])[],
+  query: string,
+  limit = 12,
+): CardCatalogChoice[] {
+  const safeLimit = Math.max(1, Math.min(50, Math.floor(limit)));
+  const q = query.trim().toLowerCase();
+  if (!q) {
+    if (entries.length === 0 || entries.length > SMALL_CATALOG_BROWSE_THRESHOLD) return [];
+    const seen = new Set<string>();
+    const out: CardCatalogChoice[] = [];
+    for (const [cardId, name] of entries) {
+      if (seen.has(cardId)) continue;
+      seen.add(cardId);
+      out.push({ cardId, name });
+      if (out.length >= safeLimit) break;
+    }
+    return out;
+  }
+
+  const tokens = q.split(/\s+/).filter(Boolean);
+  const buckets: [CardCatalogChoice[], CardCatalogChoice[], CardCatalogChoice[], CardCatalogChoice[]] = [
+    [],
+    [],
+    [],
+    [],
+  ];
+  const bucketSeenIds = [new Set<string>(), new Set<string>(), new Set<string>(), new Set<string>()] as const;
+  const bucketNameCounts = [
+    new Map<string, number>(),
+    new Map<string, number>(),
+    new Map<string, number>(),
+    new Map<string, number>(),
+  ] as const;
+
+  const pushBucket = (bucketIdx: 0 | 1 | 2 | 3, cardId: string, name: string, idMatchesQuery: boolean): void => {
+    const bucket = buckets[bucketIdx];
+    if (bucket.length >= safeLimit) return;
+    const seen = bucketSeenIds[bucketIdx];
+    if (seen.has(cardId)) return;
+    const nameKey = name.trim().toLowerCase();
+    const counts = bucketNameCounts[bucketIdx];
+    const prevCount = counts.get(nameKey) ?? 0;
+    if (!idMatchesQuery && prevCount >= 2) return;
+    seen.add(cardId);
+    counts.set(nameKey, prevCount + 1);
+    bucket.push({ cardId, name });
+  };
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!;
+    const cardId = entry[0];
+    const name = entry[1];
+    const idLower = cardId.toLowerCase();
+    const nameLower = name.toLowerCase();
+    const idMatchesQuery = idLower.includes(q);
+
+    if (idLower === q || nameLower === q) {
+      pushBucket(0, cardId, name, idMatchesQuery);
+      continue;
+    }
+    if (nameLower.startsWith(q) || idLower.startsWith(q)) {
+      pushBucket(1, cardId, name, idMatchesQuery);
+      continue;
+    }
+    if (tokens.length === 1) {
+      const idx = nameLower.indexOf(q);
+      if (idx > 0 && /[\s,:'"/-]/.test(nameLower[idx - 1]!)) {
+        pushBucket(2, cardId, name, idMatchesQuery);
+        continue;
+      }
+      if (idx >= 0 || idMatchesQuery) {
+        pushBucket(3, cardId, name, idMatchesQuery);
+      }
+    } else {
+      let allMatch = true;
+      for (let t = 0; t < tokens.length; t += 1) {
+        const tok = tokens[t]!;
+        if (!nameLower.includes(tok) && !idLower.includes(tok)) {
+          allMatch = false;
+          break;
+        }
+      }
+      if (allMatch) {
+        pushBucket(3, cardId, name, idMatchesQuery);
+      }
+    }
+  }
+
+  const out: CardCatalogChoice[] = [];
+  const seenIds = new Set<string>();
+  const nameCounts = new Map<string, number>();
+
+  for (const bucket of buckets) {
+    for (const item of bucket) {
+      if (seenIds.has(item.cardId)) continue;
+      const idMatchesQuery = item.cardId.toLowerCase().includes(q);
+      const nameKey = item.name.trim().toLowerCase();
+      const prevCount = nameCounts.get(nameKey) ?? 0;
+      if (!idMatchesQuery && prevCount >= 2) continue;
+      seenIds.add(item.cardId);
+      nameCounts.set(nameKey, prevCount + 1);
+      out.push(item);
+      if (out.length >= safeLimit) return out;
+    }
+  }
+  return out;
+}
+
+/** Apply user card replacements and false-hit dismissals to raw match appearances. */
+export function applyCorrectionsToAppearances(
+  appearances: readonly CardAppearance[],
+  corrections: CardCorrectionMap,
+): CardAppearance[] {
+  if (corrections.size === 0) return [...appearances];
+  const out: CardAppearance[] = [];
+  for (const app of appearances) {
+    const corr = corrections.get(app.cardId);
+    if (!corr) {
+      out.push(app);
+      continue;
+    }
+    if (corr.kind === "dismiss") continue;
+    out.push({
+      ...app,
+      cardId: corr.targetCardId,
+      name: corr.targetName,
+    });
+  }
+  return out;
+}
+
+export interface CorrectableStageBox {
+  readonly cardId: string | null;
+  readonly name: string | null;
+  readonly metaLine: string;
+  readonly rawCardId?: string | null;
+  readonly corrected?: boolean;
+  readonly sampleThumb?: string | null;
+}
+
+/** Apply user card replacements and false-hit dismissals to stage overlay boxes. */
+export function applyCorrectionsToBoxes<T extends CorrectableStageBox>(
+  boxes: readonly T[],
+  corrections: CardCorrectionMap,
+): T[] {
+  const out: T[] = [];
+  for (const box of boxes) {
+    const sourceId = box.rawCardId ?? box.cardId;
+    if (!sourceId) {
+      out.push(box);
+      continue;
+    }
+    const corr = corrections.get(sourceId);
+    if (!corr) {
+      out.push({
+        ...box,
+        rawCardId: sourceId,
+        corrected: false,
+      });
+      continue;
+    }
+    if (corr.kind === "dismiss") continue;
+    out.push({
+      ...box,
+      rawCardId: sourceId,
+      cardId: corr.targetCardId,
+      name: corr.targetName,
+      metaLine: `${displayCardIdLabel(corr.targetCardId)} · edited`,
+      sampleThumb: null,
+      corrected: true,
+    });
+  }
+  return out;
+}
+
+/** Build a set of displayed card identity keys that reflect at least one active user correction. */
+export function correctedDisplayKeys(
+  rawAppearances: readonly CardAppearance[],
+  corrections: CardCorrectionMap,
+): { readonly byCardId: Set<string>; readonly rawIdByDisplayedCardId: Map<string, string> } {
+  const byCardId = new Set<string>();
+  const rawIdByDisplayedCardId = new Map<string, string>();
+  if (corrections.size === 0) return { byCardId, rawIdByDisplayedCardId };
+  for (const app of rawAppearances) {
+    const corr = corrections.get(app.cardId);
+    if (!corr || corr.kind !== "replace") continue;
+    byCardId.add(corr.targetCardId);
+    if (!rawIdByDisplayedCardId.has(corr.targetCardId)) {
+      rawIdByDisplayedCardId.set(corr.targetCardId, corr.originalCardId);
+    }
+  }
+  return { byCardId, rawIdByDisplayedCardId };
+}
+
+/** Summarize active card corrections for the compact toolbar receipt. */
+export function summarizeCorrections(corrections: CardCorrectionMap): {
+  readonly replaced: number;
+  readonly dismissed: number;
+  readonly total: number;
+  readonly label: string;
+} {
+  let replaced = 0;
+  let dismissed = 0;
+  for (const corr of corrections.values()) {
+    if (corr.kind === "replace") replaced += 1;
+    else dismissed += 1;
+  }
+  const parts: string[] = [];
+  if (replaced > 0) parts.push(`${replaced} card${replaced === 1 ? "" : "s"} fixed`);
+  if (dismissed > 0) parts.push(`${dismissed} false hit${dismissed === 1 ? "" : "s"} hidden`);
+  return {
+    replaced,
+    dismissed,
+    total: replaced + dismissed,
+    label: parts.join(" · "),
+  };
+}
+
+/** Serialize active corrections for additive inclusion in Replay / Frame JSON exports. */
+export function serializeCorrectionsForExport(corrections: CardCorrectionMap): Array<Record<string, string>> {
+  const rows: Array<Record<string, string>> = [];
+  for (const corr of corrections.values()) {
+    if (corr.kind === "replace") {
+      rows.push({
+        kind: "replace",
+        originalCardId: corr.originalCardId,
+        originalName: corr.originalName,
+        targetCardId: isCustomCardId(corr.targetCardId) ? "CUSTOM" : corr.targetCardId,
+        targetName: corr.targetName,
+      });
+    } else {
+      rows.push({
+        kind: "dismiss",
+        originalCardId: corr.originalCardId,
+        originalName: corr.originalName,
+      });
+    }
+  }
+  return rows;
 }
 
 /** Format a clean plain-text card list for still-photo copy export. */
@@ -458,7 +776,7 @@ export function formatCardListText(
     }
   }
   return [...counts.values()]
-    .map((item) => `${item.count}x ${item.name} (${item.cardId})`)
+    .map((item) => `${item.count}x ${item.name} (${displayCardIdLabel(item.cardId, "CUSTOM")})`)
     .join("\n");
 }
 

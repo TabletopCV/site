@@ -643,7 +643,6 @@ async function run() {
       const hoverTarget = await evalJs(`(async () => {
         const manifest = await (await fetch("/media/manifest.json")).json();
         const game = manifest.games.find((g) => g.id === "riftbound") || manifest.games[0];
-        const rect = document.getElementById("analyze-canvas").getBoundingClientRect();
         let quad = game.cards[0].quad;
         if (game.sampleReplay) {
           const replay = await (await fetch(game.sampleReplay)).json();
@@ -652,8 +651,8 @@ async function run() {
         const cx = quad.reduce((s, p) => s + p[0], 0) / 4;
         const cy = quad.reduce((s, p) => s + p[1], 0) / 4;
         return {
-          x: rect.left + cx * rect.width,
-          y: rect.top + cy * rect.height,
+          cx,
+          cy,
           hasSampleClip: Boolean(game.sampleClip),
           hasSampleReplay: Boolean(game.sampleReplay),
         };
@@ -703,7 +702,14 @@ async function run() {
         );
       }
 
-      await moveMouse(hoverTarget.x, hoverTarget.y);
+      const hoverPt = await evalJs(`(() => {
+        const rect = document.getElementById("analyze-canvas").getBoundingClientRect();
+        return {
+          x: rect.left + ${JSON.stringify(hoverTarget.cx)} * rect.width,
+          y: rect.top + ${JSON.stringify(hoverTarget.cy)} * rect.height,
+        };
+      })()`);
+      await moveMouse(hoverPt.x, hoverPt.y);
       await waitFor(
         () => evalJs(`!document.getElementById("analyze-hover-pill").hidden && getComputedStyle(document.getElementById("analyze-media-wrap")).cursor === "pointer"`),
         "hover pill shown and media wrap cursor pointer",
@@ -960,23 +966,23 @@ async function run() {
                     type: "engineReady",
                     requestId: msg.requestId,
                     sessionToken: msg.sessionToken,
-                    metadata: { key: "riftbound", label: "Riftbound", cardCount: 1, ep: "wasm", artTemplate: null, namesEntries: [["CARD-1", "Card One"]], externalIdsEntries: [] },
+                    metadata: { key: "riftbound", label: "Riftbound", cardCount: 2, ep: "wasm", artTemplate: null, namesEntries: [["CARD-1", "Card One"], ["CARD-2", "Corrected Ace"]], externalIdsEntries: [] },
                     boost: { totalLines: 0, matchedLines: 0, boostedCount: 0 },
                   } }), 10);
                 } else if (msg.type === "pushFrame") {
                   const boxes = window.__regCardVisible
-                    ? [{ quad: [[100, 100], [500, 100], [500, 500], [100, 500]], state: "lock", cardId: "CARD-1", name: "Card One", confidenceLabel: "99%", confidencePct: 99, metaLine: "CARD-1 · Match 99%", tiltDeg: 0 }]
+                    ? [{ quad: [[100, 100], [500, 100], [500, 500], [100, 500]], state: "lock", cardId: "CARD-1", name: "Card One", confidenceLabel: "61%", confidencePct: 61, metaLine: "CARD-1 · Match 61%", tiltDeg: 0 }]
                     : [];
                   setTimeout(() => this.emit("message", { data: {
                     type: "frameResult",
                     requestId: msg.requestId,
                     sessionToken: msg.sessionToken,
-                    summary: { key: "riftbound", label: "Riftbound", cardCount: 1, ep: "wasm" },
+                    summary: { key: "riftbound", label: "Riftbound", cardCount: 2, ep: "wasm" },
                     analysisUpdated: true,
                     stageBoxes: boxes,
                     frameWidth: 1280,
                     frameHeight: 720,
-                    appearances: [],
+                    appearances: [{ cardId: "CARD-1", name: "Card One", tFirstSec: 1.5, tLastSec: 2.0, sightings: 3, bestScore: 0.61, box: { x: 0.08, y: 0.14, width: 0.31, height: 0.55 }, boxes: [], active: true }],
                     analyzeMs: 12,
                     boost: { totalLines: 0, matchedLines: 0, boostedCount: 0 },
                   } }), 15);
@@ -1033,6 +1039,93 @@ async function run() {
       const afterCardClick = await regEval(`({ paused: document.getElementById("analyze-video").paused, selectedName: document.getElementById("selected-card-name").textContent })`);
       assert(afterCardClick.paused === false, "Clicking a recognized card quad must NOT pause a playing video");
       assert(afterCardClick.selectedName === "Card One", `Expected Card One selected, got ${afterCardClick.selectedName}`);
+
+      // 1-click card correction persists across live worker frames, supports catalog pick, custom names, false-hit dismiss, undo, and reset.
+      const beforeFixTimeline = await regEval(`document.getElementById("timeline-list").textContent`);
+      assert(beforeFixTimeline.includes("Check"), `Expected low-confidence Check badge before fix, got: ${beforeFixTimeline}`);
+      await regEval(`(() => {
+        document.getElementById("btn-fix-card").click();
+        const input = document.getElementById("card-fix-input");
+        input.value = "Corrected";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      })()`);
+      await waitFor(
+        () => regEval(`document.getElementById("selected-card-name").textContent === "Corrected Ace" && !document.getElementById("card-fix-summary-bar").hidden && document.getElementById("timeline-list").textContent.includes("Corrected Ace") && document.getElementById("timeline-list").textContent.includes("CARD-2")`),
+        "1-click card correction updates selected strip, summary bar, and timeline from catalog",
+        5_000,
+      );
+      // Let another live frame arrive from the worker and confirm the fix persists without reverting.
+      await new Promise((r) => setTimeout(r, 450));
+      const fixPersisted = await regEval(`({
+        selectedName: document.getElementById("selected-card-name").textContent,
+        badge: document.getElementById("selected-state-badge").textContent,
+        summary: document.getElementById("card-fix-summary-text").textContent,
+        revertVisible: !document.getElementById("btn-revert-card").hidden,
+      })`);
+      assert(fixPersisted.selectedName === "Corrected Ace", `Card fix did not persist across frames: ${JSON.stringify(fixPersisted)}`);
+      assert(fixPersisted.badge === "Fixed" && fixPersisted.revertVisible === true, `Expected Fixed badge and Revert button: ${JSON.stringify(fixPersisted)}`);
+
+      // Custom-named replacement must show "Custom · Fixed" on hover pill (never leaking internal CUSTOM:<id>).
+      await regEval(`(() => {
+        document.getElementById("btn-fix-card").click();
+        const input = document.getElementById("card-fix-input");
+        input.value = "Custom Promo Card";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      })()`);
+      await waitFor(
+        () => regEval(`document.getElementById("selected-card-name").textContent === "Custom Promo Card"`),
+        "custom card replacement applied",
+        5_000,
+      );
+      await regMove(cardPt.x, cardPt.y);
+      await waitFor(
+        () => regEval(`!document.getElementById("analyze-hover-pill").hidden && document.getElementById("hover-pill-name").textContent === "Custom Promo Card"`),
+        "hover pill shows custom replacement",
+        5_000,
+      );
+      const customHoverMeta = await regEval(`document.getElementById("hover-pill-meta").textContent`);
+      assert(
+        customHoverMeta === "Custom · Fixed" && !customHoverMeta.includes("CUSTOM:"),
+        `Expected "Custom · Fixed" on hover pill, got ${JSON.stringify(customHoverMeta)}`,
+      );
+
+      // Hide false hit removes the card from detected count and timeline, and Undo restores it.
+      await regEval(`(() => {
+        document.getElementById("btn-fix-card").click();
+        document.getElementById("btn-dismiss-card").click();
+      })()`);
+      await waitFor(
+        () => regEval(`Number(document.getElementById("detected-count").textContent) === 0 && document.getElementById("card-fix-summary-text").textContent.includes("hidden")`),
+        "false-hit dismiss hides card from on-screen list and updates summary bar",
+        5_000,
+      );
+      await regEval(`document.getElementById("btn-fix-undo").click()`);
+      await waitFor(
+        () => regEval(`Number(document.getElementById("detected-count").textContent) === 1 && document.getElementById("timeline-list").textContent.includes("Custom Promo Card")`),
+        "undo restores previous replacement fix",
+        5_000,
+      );
+      // Reset keeps Undo reachable so an accidental reset can be undone in 1 click.
+      await regEval(`document.getElementById("btn-fix-reset").click()`);
+      await waitFor(
+        () => regEval(`!document.getElementById("card-fix-summary-bar").hidden && !document.getElementById("btn-fix-undo").disabled && document.getElementById("btn-fix-reset").hidden && document.getElementById("timeline-list").textContent.includes("Card One")`),
+        "reset restores original detection while keeping Undo reachable",
+        5_000,
+      );
+      await regEval(`document.getElementById("btn-fix-undo").click()`);
+      await waitFor(
+        () => regEval(`document.getElementById("timeline-list").textContent.includes("Custom Promo Card") && !document.getElementById("btn-fix-reset").hidden`),
+        "undo after reset restores prior fixes",
+        5_000,
+      );
+      await regEval(`document.getElementById("btn-fix-reset").click()`);
+      await waitFor(
+        () => regEval(`document.getElementById("timeline-list").textContent.includes("Card One")`),
+        "final reset restores original detection",
+        5_000,
+      );
 
       // Pause/play via custom transport button works cleanly.
       await regEval(`document.getElementById("btn-play-pause").click()`);

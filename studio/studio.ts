@@ -14,11 +14,17 @@ import {
 import { PACK_LIMITS } from "@tabletopcv/core/internal";
 import {
   adaptiveLoopDelayMs,
+  applyCorrectionsToAppearances,
+  applyCorrectionsToBoxes,
   applyCsvCatalogToCards,
   applyJsonCatalogToCards,
+  type CardCatalogChoice,
+  type CardCorrection,
+  correctedDisplayKeys,
   csvCell,
   cursorForStageHit,
   deriveCardFromFilename,
+  displayCardIdLabel,
   findReplayFrameAtTime,
   formatBytes,
   formatCardListText,
@@ -29,7 +35,9 @@ import {
   groupDecklistEntries,
   groupTimelineEntries,
   hitTestStageBoxes,
+  isCustomCardId,
   LIVE_ANALYSIS_WIDTH,
+  makeCustomCardId,
   parseCsvRows,
   parseDecklistBoostLines,
   parseSampleReplay,
@@ -38,9 +46,13 @@ import {
   safeHttpsUrl,
   safeMediaUrl,
   type SampleReplayData,
+  sanitizeCustomCardName,
+  searchCardCatalog,
+  serializeCorrectionsForExport,
   shareLinkForHostedBaseUrl,
   slugifyPackId,
   STILL_ANALYSIS_WIDTH,
+  summarizeCorrections,
 } from "./studio-helpers.js";
 import type {
   BoostSummary,
@@ -124,6 +136,8 @@ interface SampleGameEntry {
 interface StageBox extends WorkerStageBox {
   sampleThumb: string | null;
   landscape: boolean;
+  rawCardId?: string | null;
+  corrected?: boolean;
 }
 
 interface ActiveEngineMeta {
@@ -132,6 +146,7 @@ interface ActiveEngineMeta {
   cardCount: number;
   ep: string;
   names: Map<string, string>;
+  namesEntries: readonly (readonly [string, string])[];
   externalIdsById: Map<string, Record<string, string>>;
   artTemplate: PackArtTemplate | null;
 }
@@ -258,6 +273,19 @@ const selectedCardName = byId<HTMLElement>("selected-card-name");
 const selectedCardMeta = byId<HTMLSpanElement>("selected-card-meta");
 const selectedCardAttr = byId<HTMLAnchorElement>("selected-card-attr");
 const selectedStateBadge = byId<HTMLSpanElement>("selected-state-badge");
+const cardFixSummaryBar = byId<HTMLDivElement>("card-fix-summary-bar");
+const cardFixSummaryText = byId<HTMLSpanElement>("card-fix-summary-text");
+const btnFixUndo = byId<HTMLButtonElement>("btn-fix-undo");
+const btnFixReset = byId<HTMLButtonElement>("btn-fix-reset");
+const btnFixCard = byId<HTMLButtonElement>("btn-fix-card");
+const btnRevertCard = byId<HTMLButtonElement>("btn-revert-card");
+const cardFixEditor = byId<HTMLDivElement>("card-fix-editor");
+const cardFixLabel = byId<HTMLLabelElement>("card-fix-label");
+const cardFixInput = byId<HTMLInputElement>("card-fix-input");
+const cardFixHint = byId<HTMLParagraphElement>("card-fix-hint");
+const cardFixResults = byId<HTMLUListElement>("card-fix-results");
+const btnDismissCard = byId<HTMLButtonElement>("btn-dismiss-card");
+const btnFixCancel = byId<HTMLButtonElement>("btn-fix-cancel");
 const timelineEmpty = byId<HTMLParagraphElement>("timeline-empty");
 const timelineList = byId<HTMLOListElement>("timeline-list");
 const decklistEmpty = byId<HTMLParagraphElement>("decklist-empty");
@@ -348,12 +376,27 @@ let loadingCancelRestoreSample: RemoteGameKey | null = null;
 
 let boostRawLines: string[] = [];
 let lastRawStageBoxes: readonly WorkerStageBox[] = [];
+let lastSourceStageBoxes: StageBox[] = [];
 let lastStageBoxes: StageBox[] = [];
 let lastStageFrameSize: { width: number; height: number } | null = null;
+let lastRawAppearances: readonly CardAppearance[] = [];
 let lastAppearances: readonly CardAppearance[] = [];
 let hoveredBoxIdx: number | null = null;
 let selectedBoxIdx: number | null = null;
 let selectedCardId: string | null = null;
+let selectedRawCardId: string | null = null;
+let selectedOriginalName = "";
+let selectedCardState: "lock" | "rot" | "hold" | "hand" = "lock";
+let cardCorrections = new Map<string, CardCorrection>();
+const cardCorrectionUndoStack: Array<Map<string, CardCorrection>> = [];
+const MAX_CORRECTION_UNDO = 50;
+let fixTargetRawCardId: string | null = null;
+let fixTargetOriginalName = "";
+let fixRenderedOptions: Array<
+  | { readonly kind: "catalog"; readonly choice: CardCatalogChoice }
+  | { readonly kind: "custom"; readonly name: string }
+> = [];
+let fixActiveOptionIdx = -1;
 let seekHighlight: {
   box: { x: number; y: number; width: number; height: number };
   cardId: string;
@@ -498,6 +541,7 @@ function applyEngineMetadata(meta: EngineMetadata): ActiveEngineMeta {
     cardCount: meta.cardCount,
     ep: meta.ep,
     names: new Map(meta.namesEntries),
+    namesEntries: meta.namesEntries,
     externalIdsById: new Map(meta.externalIdsEntries),
     artTemplate: meta.artTemplate,
   };
@@ -598,7 +642,7 @@ function resolveCardArt(
   cardId: string | null,
   sampleHint?: { thumb: string | null; landscape: boolean },
 ): ResolvedCardArt | null {
-  if (!cardId) return null;
+  if (!cardId || isCustomCardId(cardId)) return null;
   const choice = gameSelect.value;
 
   if (activeEngineMeta && activeEngineMeta.key === choice && activeEngineMeta.artTemplate) {
@@ -1296,15 +1340,20 @@ gameSelect.addEventListener("change", () => {
   stopLoop();
   activeEngineMeta = null;
   lastRawStageBoxes = [];
+  lastSourceStageBoxes = [];
   lastStageBoxes = [];
   lastHandPolys = [];
   lastStageFrameSize = null;
+  lastRawAppearances = [];
   lastAppearances = [];
   hoveredBoxIdx = null;
   selectedBoxIdx = null;
   selectedCardId = null;
+  selectedRawCardId = null;
+  selectedOriginalName = "";
   seekHighlight = null;
   resetStageCursor();
+  resetCardCorrections();
   resetDecklistBoost();
   resetTimelineUi();
   clearCanvas();
@@ -1533,7 +1582,15 @@ function materializeStageBoxes(rawBoxes: readonly WorkerStageBox[], frameW: numb
     quad: mirrorQuadX(b.quad, frameW),
     sampleThumb: null,
     landscape: false,
+    rawCardId: b.cardId,
+    corrected: false,
   }));
+}
+
+function applyStageBoxesFromSource(sourceBoxes: StageBox[]): StageBox[] {
+  lastSourceStageBoxes = sourceBoxes;
+  lastStageBoxes = applyCorrectionsToBoxes(sourceBoxes, cardCorrections);
+  return lastStageBoxes;
 }
 
 function canonicalStateLabel(state: "lock" | "rot" | "hold" | "hand"): string {
@@ -1779,7 +1836,13 @@ function applyLandscapeAwareImage(
 }
 
 function resetSelectedCard(): void {
+  closeCardFixEditor({ restoreFocus: false });
+  selectedCardId = null;
+  selectedRawCardId = null;
+  selectedOriginalName = "";
   selectedStateBadge.hidden = true;
+  btnFixCard.hidden = true;
+  btnRevertCard.hidden = true;
   selectedCardBody.hidden = true;
   selectedCardEmpty.hidden = false;
   applyLandscapeAwareImage(selectedArtImg, selectedArtFrame, null, "", () => {});
@@ -1787,35 +1850,72 @@ function resetSelectedCard(): void {
   selectedCardAttr.hidden = true;
 }
 
+function resolveOriginalNameForRawId(rawCardId: string, fallbackName: string): string {
+  const existing = cardCorrections.get(rawCardId);
+  if (existing) return existing.originalName;
+  if (activeEngineMeta && activeEngineMeta.key === gameSelect.value) {
+    const metaName = activeEngineMeta.names.get(rawCardId);
+    if (metaName) return metaName;
+  }
+  const rawApp = lastRawAppearances.find((a) => a.cardId === rawCardId);
+  if (rawApp?.name) return rawApp.name;
+  const rawBox = lastSourceStageBoxes.find((b) => (b.rawCardId ?? b.cardId) === rawCardId);
+  if (rawBox?.name) return rawBox.name;
+  return fallbackName;
+}
+
 function showSelectedCardInfo(info: {
   name: string;
   cardId: string | null;
+  rawCardId?: string | null;
   metaLine: string;
   state: "lock" | "rot" | "hold" | "hand";
   sampleThumb?: string | null;
   landscape?: boolean;
+  corrected?: boolean;
 }): void {
+  const rawId = info.rawCardId ?? info.cardId;
+  const activeCorr = rawId ? cardCorrections.get(rawId) : undefined;
+  const isFixed = Boolean(info.corrected || activeCorr?.kind === "replace");
+
+  if (!cardFixEditor.hidden && rawId !== fixTargetRawCardId) {
+    closeCardFixEditor({ restoreFocus: false });
+  }
+
   selectedCardId = info.cardId;
+  selectedRawCardId = rawId;
+  selectedCardState = info.state;
+  selectedOriginalName = rawId ? resolveOriginalNameForRawId(rawId, info.name) : info.name;
+
   selectedCardEmpty.hidden = true;
   selectedCardBody.hidden = false;
   selectedCardName.textContent = info.name;
-  selectedCardMeta.textContent = info.metaLine;
+  const idDisplay = displayCardIdLabel(info.cardId);
+  selectedCardMeta.textContent =
+    activeCorr?.kind === "replace"
+      ? `${idDisplay} · fixed from ${activeCorr.originalName}`
+      : info.metaLine;
   selectedStateBadge.hidden = false;
-  selectedStateBadge.dataset.state = info.state;
-  selectedStateBadge.textContent = canonicalStateLabel(info.state);
+  selectedStateBadge.dataset.state = isFixed ? "fixed" : info.state;
+  selectedStateBadge.textContent = isFixed ? "Fixed" : canonicalStateLabel(info.state);
+
+  const canFix = Boolean(rawId && info.state !== "hand");
+  btnFixCard.hidden = !canFix;
+  btnFixCard.textContent = isFixed ? "Change" : "Fix card";
+  btnRevertCard.hidden = !(canFix && isFixed);
 
   selectedArtFallbackName.textContent = info.name;
-  selectedArtFallbackId.textContent = info.cardId ?? "";
+  selectedArtFallbackId.textContent = info.cardId && !isCustomCardId(info.cardId) ? info.cardId : "";
 
   const art = resolveCardArt(info.cardId, {
-    thumb: info.sampleThumb ?? null,
+    thumb: isFixed ? null : (info.sampleThumb ?? null),
     landscape: Boolean(info.landscape),
   });
   applyLandscapeAwareImage(
     selectedArtImg,
     selectedArtFrame,
     art,
-    `${info.name}${info.cardId ? ` (${info.cardId})` : ""}`,
+    `${info.name}${info.cardId && !isCustomCardId(info.cardId) ? ` (${info.cardId})` : ""}`,
     (visible) => {
       selectedArtPlaceholder.hidden = visible;
     },
@@ -1835,6 +1935,455 @@ function showSelectedCardInfo(info: {
   }
 }
 
+// ---- 1-Click Card Correction & Undo/Reset ------------------------------------
+
+function pushCorrectionUndoSnapshot(): void {
+  cardCorrectionUndoStack.push(new Map(cardCorrections));
+  if (cardCorrectionUndoStack.length > MAX_CORRECTION_UNDO) {
+    cardCorrectionUndoStack.shift();
+  }
+}
+
+function updateCardFixSummaryBar(): void {
+  const summary = summarizeCorrections(cardCorrections);
+  const hasUndo = cardCorrectionUndoStack.length > 0;
+  cardFixSummaryBar.hidden = summary.total === 0 && !hasUndo;
+  cardFixSummaryText.textContent = summary.total > 0 ? summary.label : hasUndo ? "All fixes cleared" : "";
+  btnFixUndo.disabled = !hasUndo;
+  btnFixReset.hidden = summary.total === 0;
+}
+
+function focusStableResultsControl(): void {
+  if (!btnFixCard.hidden && !selectedCardBody.hidden) {
+    btnFixCard.focus();
+    return;
+  }
+  const activeTab = [tabTimeline, tabDecklist, tabOnscreen].find(
+    (tab) => !tab.hidden && tab.getAttribute("aria-selected") === "true",
+  );
+  const fallback = activeTab ?? [tabTimeline, tabDecklist, tabOnscreen].find((tab) => !tab.hidden);
+  fallback?.focus();
+}
+
+function resetCardCorrections(): void {
+  cardCorrections.clear();
+  cardCorrectionUndoStack.length = 0;
+  closeCardFixEditor({ restoreFocus: false });
+  updateCardFixSummaryBar();
+}
+
+function currentFixCatalogEntries(): readonly (readonly [string, string])[] {
+  if (activeEngineMeta && activeEngineMeta.key === gameSelect.value && activeEngineMeta.namesEntries.length > 0) {
+    return activeEngineMeta.namesEntries;
+  }
+  const seen = new Map<string, string>();
+  if (activeRecordedReplay) {
+    for (const app of activeRecordedReplay.appearances) {
+      if (app.cardId && !seen.has(app.cardId)) seen.set(app.cardId, app.name ?? app.cardId);
+    }
+    for (const frame of activeRecordedReplay.frames) {
+      for (const box of frame.boxes) {
+        if (box.cardId && !seen.has(box.cardId)) seen.set(box.cardId, box.name);
+      }
+    }
+  }
+  const sample = sampleForCurrentGame();
+  if (sample) {
+    for (const card of sample.cards) {
+      if (card.cardId && !seen.has(card.cardId)) seen.set(card.cardId, card.name);
+    }
+  }
+  return [...seen.entries()];
+}
+
+function setFixActiveOption(nextIdx: number): void {
+  const items = Array.from(cardFixResults.querySelectorAll<HTMLLIElement>('[role="option"]'));
+  if (items.length === 0) {
+    fixActiveOptionIdx = -1;
+    cardFixInput.removeAttribute("aria-activedescendant");
+    return;
+  }
+  const clamped = ((nextIdx % items.length) + items.length) % items.length;
+  fixActiveOptionIdx = clamped;
+  items.forEach((el, idx) => {
+    const active = idx === clamped;
+    el.setAttribute("aria-selected", String(active));
+    if (active) {
+      cardFixInput.setAttribute("aria-activedescendant", el.id);
+      el.scrollIntoView({ block: "nearest" });
+    }
+  });
+}
+
+function renderCardFixResults(): void {
+  const query = cardFixInput.value;
+  const entries = currentFixCatalogEntries();
+  const matches = searchCardCatalog(entries, query, 12);
+  const customName = sanitizeCustomCardName(query);
+  const hasExactNameMatch =
+    customName.length > 0 &&
+    matches.some((m) => m.name.trim().toLowerCase() === customName.toLowerCase());
+
+  fixRenderedOptions = matches.map((choice) => ({ kind: "catalog", choice }));
+  if (customName.length > 0 && !hasExactNameMatch) {
+    fixRenderedOptions.push({ kind: "custom", name: customName });
+  }
+
+  cardFixResults.replaceChildren();
+  fixActiveOptionIdx = -1;
+  cardFixInput.removeAttribute("aria-activedescendant");
+
+  if (fixRenderedOptions.length === 0) {
+    if (query.trim().length > 0) {
+      const emptyLi = document.createElement("li");
+      emptyLi.className = "studio-fix-empty";
+      emptyLi.textContent = "No matching cards found.";
+      cardFixResults.append(emptyLi);
+      cardFixResults.hidden = false;
+      cardFixInput.setAttribute("aria-expanded", "true");
+    } else {
+      cardFixResults.hidden = true;
+      cardFixInput.setAttribute("aria-expanded", "false");
+    }
+    return;
+  }
+
+  fixRenderedOptions.forEach((opt, idx) => {
+    const li = document.createElement("li");
+    li.id = `card-fix-opt-${idx}`;
+    li.className = "studio-fix-option";
+    li.setAttribute("role", "option");
+    li.setAttribute("aria-selected", "false");
+
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "studio-fix-option-name";
+    const idSpan = document.createElement("span");
+    idSpan.className = "studio-fix-option-id";
+
+    if (opt.kind === "catalog") {
+      nameSpan.textContent = opt.choice.name;
+      idSpan.textContent = opt.choice.cardId;
+    } else {
+      nameSpan.textContent = `Use custom name "${opt.name}"`;
+      idSpan.textContent = "Custom";
+    }
+
+    li.append(nameSpan, idSpan);
+    li.addEventListener("pointerdown", (e) => {
+      // Prevent input blur before selection completes.
+      e.preventDefault();
+    });
+    li.addEventListener("click", () => {
+      applyCardFixOption(opt);
+    });
+    cardFixResults.append(li);
+  });
+
+  cardFixResults.hidden = false;
+  cardFixInput.setAttribute("aria-expanded", "true");
+  setFixActiveOption(0);
+}
+
+function openCardFixEditor(): void {
+  if (!selectedRawCardId || selectedCardState === "hand") return;
+  fixTargetRawCardId = selectedRawCardId;
+  fixTargetOriginalName = selectedOriginalName || selectedCardName.textContent || selectedRawCardId;
+  cardFixLabel.textContent = `Replace "${fixTargetOriginalName}"`;
+  const hasFullCatalog =
+    Boolean(activeEngineMeta && activeEngineMeta.key === gameSelect.value && activeEngineMeta.namesEntries.length > 0);
+  cardFixHint.textContent = hasFullCatalog
+    ? `Search ${activeEngineMeta!.cardCount.toLocaleString()} cards. Updates timeline, decklist, and exports immediately.`
+    : "Search sample cards or type any card name and press Enter. Run live to search the full catalog.";
+  cardFixInput.value = "";
+  cardFixEditor.hidden = false;
+  btnFixCard.setAttribute("aria-expanded", "true");
+  renderCardFixResults();
+  cardFixInput.focus();
+}
+
+function closeCardFixEditor(opts?: { restoreFocus?: boolean }): void {
+  const wasOpen = !cardFixEditor.hidden;
+  cardFixEditor.hidden = true;
+  cardFixResults.hidden = true;
+  cardFixResults.replaceChildren();
+  cardFixInput.value = "";
+  cardFixInput.setAttribute("aria-expanded", "false");
+  cardFixInput.removeAttribute("aria-activedescendant");
+  btnFixCard.setAttribute("aria-expanded", "false");
+  fixTargetRawCardId = null;
+  fixTargetOriginalName = "";
+  fixRenderedOptions = [];
+  fixActiveOptionIdx = -1;
+  if (wasOpen && opts?.restoreFocus && !btnFixCard.hidden) {
+    btnFixCard.focus();
+  }
+}
+
+function reapplyCardCorrections(opts?: {
+  focusCardId?: string | null;
+  focusRawCardId?: string | null;
+  dismissed?: boolean;
+}): void {
+  updateCardFixSummaryBar();
+
+  // Re-apply to current stage boxes.
+  lastStageBoxes = applyCorrectionsToBoxes(lastSourceStageBoxes, cardCorrections);
+  hoveredBoxIdx = null;
+  hoverPill.hidden = true;
+
+  if (opts?.dismissed) {
+    seekHighlight = null;
+    selectedBoxIdx = null;
+    selectedCardId = null;
+    selectedRawCardId = null;
+  } else if (opts?.focusRawCardId) {
+    selectedBoxIdx = reconcileSelectedBoxIndex(lastStageBoxes, opts.focusCardId ?? null, opts.focusRawCardId);
+  } else {
+    selectedBoxIdx = reconcileSelectedBoxIndex(lastStageBoxes, selectedCardId, selectedRawCardId);
+  }
+
+  if (lastStageFrameSize) {
+    drawStageBoxes(lastStageBoxes, lastStageFrameSize.width, lastStageFrameSize.height);
+  }
+  renderDetectedStageList(lastStageBoxes);
+
+  // Re-apply to timeline, decklist, scrubber ticks, and exports.
+  lastTimelineSignature = "";
+  if (lastRawAppearances.length > 0) {
+    renderTimeline(lastRawAppearances);
+  } else {
+    updateExportButtonState();
+  }
+
+  // Refresh selected card strip cleanly.
+  if (opts?.dismissed) {
+    const nextBoxIdx = lastStageBoxes.findIndex((b) => b.cardId !== null);
+    if (nextBoxIdx >= 0) {
+      selectedBoxIdx = nextBoxIdx;
+      const nextBox = lastStageBoxes[nextBoxIdx]!;
+      showSelectedCardInfo({
+        name: nextBox.name ?? nextBox.cardId!,
+        cardId: nextBox.cardId,
+        rawCardId: nextBox.rawCardId ?? nextBox.cardId,
+        metaLine: nextBox.metaLine,
+        state: nextBox.state,
+        sampleThumb: nextBox.sampleThumb,
+        landscape: nextBox.landscape,
+        corrected: nextBox.corrected,
+      });
+      if (lastStageFrameSize) drawStageBoxes(lastStageBoxes, lastStageFrameSize.width, lastStageFrameSize.height);
+      renderDetectedStageList(lastStageBoxes);
+    } else if (lastAppearances.length > 0) {
+      const firstApp = lastAppearances[0]!;
+      const { rawIdByDisplayedCardId } = correctedDisplayKeys(lastRawAppearances, cardCorrections);
+      showSelectedCardInfo({
+        name: firstApp.name ?? firstApp.cardId,
+        cardId: firstApp.cardId,
+        rawCardId: rawIdByDisplayedCardId.get(firstApp.cardId) ?? firstApp.cardId,
+        metaLine: `${displayCardIdLabel(firstApp.cardId)} · ${formatShortTime(firstApp.tFirstSec)}`,
+        state: lastStateByCardId.get(firstApp.cardId)?.state ?? "lock",
+      });
+    } else {
+      resetSelectedCard();
+    }
+    return;
+  }
+
+  const targetRawId = opts?.focusRawCardId ?? selectedRawCardId;
+  if (!targetRawId) {
+    const firstIdx = lastStageBoxes.findIndex((b) => b.cardId !== null);
+    if (firstIdx >= 0) {
+      selectedBoxIdx = firstIdx;
+      const firstBox = lastStageBoxes[firstIdx]!;
+      showSelectedCardInfo({
+        name: firstBox.name ?? firstBox.cardId!,
+        cardId: firstBox.cardId,
+        rawCardId: firstBox.rawCardId ?? firstBox.cardId,
+        metaLine: firstBox.metaLine,
+        state: firstBox.state,
+        sampleThumb: firstBox.sampleThumb,
+        landscape: firstBox.landscape,
+        corrected: firstBox.corrected,
+      });
+      if (lastStageFrameSize) drawStageBoxes(lastStageBoxes, lastStageFrameSize.width, lastStageFrameSize.height);
+      renderDetectedStageList(lastStageBoxes);
+    }
+    return;
+  }
+  const corr = cardCorrections.get(targetRawId);
+  if (corr?.kind === "dismiss") {
+    resetSelectedCard();
+    return;
+  }
+  const matchedBox =
+    selectedBoxIdx !== null && lastStageBoxes[selectedBoxIdx]?.cardId
+      ? lastStageBoxes[selectedBoxIdx]!
+      : lastStageBoxes.find((b) => (b.rawCardId ?? b.cardId) === targetRawId);
+  if (matchedBox && matchedBox.cardId) {
+    showSelectedCardInfo({
+      name: matchedBox.name ?? matchedBox.cardId,
+      cardId: matchedBox.cardId,
+      rawCardId: matchedBox.rawCardId ?? targetRawId,
+      metaLine: matchedBox.metaLine,
+      state: matchedBox.state,
+      sampleThumb: matchedBox.sampleThumb,
+      landscape: matchedBox.landscape,
+      corrected: matchedBox.corrected,
+    });
+    return;
+  }
+  if (corr?.kind === "replace") {
+    showSelectedCardInfo({
+      name: corr.targetName,
+      cardId: corr.targetCardId,
+      rawCardId: targetRawId,
+      metaLine: `${displayCardIdLabel(corr.targetCardId)} · edited`,
+      state: selectedCardState,
+      corrected: true,
+    });
+    return;
+  }
+  const restoredName = resolveOriginalNameForRawId(targetRawId, selectedOriginalName || targetRawId);
+  showSelectedCardInfo({
+    name: restoredName,
+    cardId: targetRawId,
+    rawCardId: targetRawId,
+    metaLine: targetRawId,
+    state: selectedCardState,
+    corrected: false,
+  });
+}
+
+function applyCardFixOption(
+  opt:
+    | { readonly kind: "catalog"; readonly choice: CardCatalogChoice }
+    | { readonly kind: "custom"; readonly name: string },
+): void {
+  if (!fixTargetRawCardId) return;
+  const rawId = fixTargetRawCardId;
+  const origName = fixTargetOriginalName;
+  const targetCardId = opt.kind === "catalog" ? opt.choice.cardId : makeCustomCardId(rawId);
+  const targetName = opt.kind === "catalog" ? opt.choice.name : opt.name;
+
+  pushCorrectionUndoSnapshot();
+  if (targetCardId === rawId && targetName.trim().toLowerCase() === origName.trim().toLowerCase()) {
+    cardCorrections.delete(rawId);
+  } else {
+    cardCorrections.set(rawId, {
+      kind: "replace",
+      originalCardId: rawId,
+      originalName: origName,
+      targetCardId,
+      targetName,
+    });
+  }
+  closeCardFixEditor({ restoreFocus: false });
+  reapplyCardCorrections({ focusCardId: targetCardId, focusRawCardId: rawId });
+  announce(`Updated card to ${targetName}.`);
+  if (!btnFixCard.hidden) btnFixCard.focus();
+}
+
+btnFixCard.addEventListener("click", () => {
+  if (cardFixEditor.hidden) openCardFixEditor();
+  else closeCardFixEditor({ restoreFocus: true });
+});
+
+btnFixCancel.addEventListener("click", () => {
+  closeCardFixEditor({ restoreFocus: true });
+});
+
+cardFixInput.addEventListener("input", () => {
+  renderCardFixResults();
+});
+
+cardFixInput.addEventListener("keydown", (event) => {
+  if (event.isComposing) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeCardFixEditor({ restoreFocus: true });
+    return;
+  }
+  if (event.key === "ArrowDown") {
+    if (fixRenderedOptions.length > 0) {
+      event.preventDefault();
+      setFixActiveOption(fixActiveOptionIdx + 1);
+    }
+    return;
+  }
+  if (event.key === "ArrowUp") {
+    if (fixRenderedOptions.length > 0) {
+      event.preventDefault();
+      setFixActiveOption(fixActiveOptionIdx <= 0 ? fixRenderedOptions.length - 1 : fixActiveOptionIdx - 1);
+    }
+    return;
+  }
+  if (event.key === "Enter") {
+    event.preventDefault();
+    const chosen =
+      fixActiveOptionIdx >= 0 && fixActiveOptionIdx < fixRenderedOptions.length
+        ? fixRenderedOptions[fixActiveOptionIdx]!
+        : fixRenderedOptions[0];
+    if (chosen) {
+      applyCardFixOption(chosen);
+    }
+  }
+});
+
+btnDismissCard.addEventListener("click", () => {
+  if (!fixTargetRawCardId) return;
+  const rawId = fixTargetRawCardId;
+  const origName = fixTargetOriginalName;
+  pushCorrectionUndoSnapshot();
+  cardCorrections.set(rawId, {
+    kind: "dismiss",
+    originalCardId: rawId,
+    originalName: origName,
+  });
+  closeCardFixEditor({ restoreFocus: false });
+  reapplyCardCorrections({ dismissed: true });
+  focusStableResultsControl();
+  announce(`Hidden false hit ${origName} from results and exports.`);
+});
+
+btnRevertCard.addEventListener("click", () => {
+  if (!selectedRawCardId || !cardCorrections.has(selectedRawCardId)) return;
+  const rawId = selectedRawCardId;
+  pushCorrectionUndoSnapshot();
+  cardCorrections.delete(rawId);
+  closeCardFixEditor({ restoreFocus: false });
+  reapplyCardCorrections({ focusCardId: rawId, focusRawCardId: rawId });
+  announce("Reverted card to original detection.");
+  if (!btnFixCard.hidden) btnFixCard.focus();
+});
+
+btnFixUndo.addEventListener("click", () => {
+  const prev = cardCorrectionUndoStack.pop();
+  if (!prev) return;
+  const keepRawId = selectedRawCardId;
+  cardCorrections = prev;
+  closeCardFixEditor({ restoreFocus: false });
+  reapplyCardCorrections({ focusRawCardId: keepRawId });
+  if (cardFixSummaryBar.hidden || btnFixUndo.disabled) {
+    focusStableResultsControl();
+  }
+  announce("Undid last card fix.");
+});
+
+btnFixReset.addEventListener("click", () => {
+  if (cardCorrections.size === 0) return;
+  const keepRawId = selectedRawCardId;
+  pushCorrectionUndoSnapshot();
+  cardCorrections.clear();
+  closeCardFixEditor({ restoreFocus: false });
+  reapplyCardCorrections({ focusRawCardId: keepRawId });
+  if (!cardFixSummaryBar.hidden && !btnFixUndo.disabled) {
+    btnFixUndo.focus();
+  } else {
+    focusStableResultsControl();
+  }
+  announce("Reset all card fixes.");
+});
+
 function positionHoverPill(clientX: number, clientY: number, rect: DOMRect): void {
   const pillW = hoverPill.offsetWidth || 260;
   const pillH = hoverPill.offsetHeight || 110;
@@ -1847,10 +2396,10 @@ function positionHoverPill(clientX: number, clientY: number, rect: DOMRect): voi
 }
 
 function updateHoverPillForBox(hit: StageBox, clientX: number, clientY: number, rect: DOMRect): void {
-  hoverPill.dataset.state = hit.state;
+  hoverPill.dataset.state = hit.corrected ? "rot" : hit.state;
   hoverPillName.textContent = hit.name ?? hit.cardId ?? "Unrecognized card";
   hoverPillMeta.textContent = hit.cardId
-    ? `${hit.cardId} · ${canonicalStateLabel(hit.state)}`
+    ? `${displayCardIdLabel(hit.cardId)} · ${hit.corrected ? "Fixed" : canonicalStateLabel(hit.state)}`
     : hit.metaLine;
   const art = resolveCardArt(hit.cardId, { thumb: hit.sampleThumb, landscape: hit.landscape });
   applyLandscapeAwareImage(hoverPillArt, hoverPillArtWrap, art, hit.name ?? hit.cardId ?? "", (visible) => {
@@ -1908,10 +2457,12 @@ function renderDetectedStageList(boxes: readonly StageBox[]): void {
       showSelectedCardInfo({
         name: item.name ?? item.cardId!,
         cardId: item.cardId,
+        rawCardId: item.rawCardId ?? item.cardId,
         metaLine: item.metaLine,
         state: item.state,
         sampleThumb: item.sampleThumb,
         landscape: item.landscape,
+        corrected: item.corrected,
       });
       if (lastStageFrameSize) drawStageBoxes(lastStageBoxes, lastStageFrameSize.width, lastStageFrameSize.height);
       renderDetectedStageList(lastStageBoxes);
@@ -1928,13 +2479,13 @@ function renderDetectedStageList(boxes: readonly StageBox[]): void {
     nameEl.textContent = item.name ?? item.cardId!;
     const subEl = document.createElement("span");
     subEl.className = "studio-row-sub";
-    subEl.textContent = item.cardId!;
+    subEl.textContent = displayCardIdLabel(item.cardId, "Custom name");
     main.append(nameEl, subEl);
 
     const tag = document.createElement("span");
     tag.className = "studio-state-tag";
-    tag.dataset.state = item.state;
-    tag.textContent = canonicalStateLabel(item.state);
+    tag.dataset.state = item.corrected ? "fixed" : item.state;
+    tag.textContent = item.corrected ? "Fixed" : canonicalStateLabel(item.state);
 
     btn.append(lead, main, tag);
     li.append(btn);
@@ -1958,14 +2509,17 @@ function renderScrubberTicks(appearances: readonly CardAppearance[]): void {
   }
 }
 
-function seekToAppearance(app: CardAppearance): void {
-  const recorded = lastStateByCardId.get(app.cardId);
+function seekToAppearance(app: CardAppearance, rawCardId?: string): void {
+  const effectiveRawId = rawCardId ?? app.cardId;
+  const recorded = lastStateByCardId.get(app.cardId) ?? lastStateByCardId.get(effectiveRawId);
   const state = recorded?.state ?? "lock";
   showSelectedCardInfo({
     name: app.name ?? app.cardId,
     cardId: app.cardId,
-    metaLine: `${app.cardId} · ${formatShortTime(app.tFirstSec)}`,
+    rawCardId: effectiveRawId,
+    metaLine: `${displayCardIdLabel(app.cardId)} · ${formatShortTime(app.tFirstSec)}`,
     state,
+    corrected: cardCorrections.get(effectiveRawId)?.kind === "replace",
   });
 
   if (mediaMode === "recorded-clip" && activeRecordedReplay) {
@@ -1975,7 +2529,7 @@ function seekToAppearance(app: CardAppearance): void {
     } catch {
       // Video metadata not loaded yet.
     }
-    syncRecordedFrameAtTime(app.tFirstSec, app.cardId);
+    syncRecordedFrameAtTime(app.tFirstSec, app.cardId, effectiveRawId);
     syncTransportUi();
     announce(`Jumped to ${app.name ?? app.cardId} at ${formatShortTime(app.tFirstSec)}.`);
     return;
@@ -1983,6 +2537,7 @@ function seekToAppearance(app: CardAppearance): void {
 
   if (mediaMode === "video") {
     lastRawStageBoxes = [];
+    lastSourceStageBoxes = [];
     lastStageBoxes = [];
     lastHandPolys = [];
     hoveredBoxIdx = null;
@@ -2005,6 +2560,7 @@ function seekToAppearance(app: CardAppearance): void {
 
 function resetTimelineUi(): void {
   lastTimelineSignature = "";
+  lastRawAppearances = [];
   lastAppearances = [];
   lastStateByCardId.clear();
   decklistCountEl.textContent = "0";
@@ -2020,14 +2576,21 @@ function resetTimelineUi(): void {
   updateExportButtonState();
 }
 
-function renderTimeline(appearances: readonly CardAppearance[]): void {
+function renderTimeline(rawAppearances: readonly CardAppearance[]): void {
+  lastRawAppearances = rawAppearances;
+  const appearances = applyCorrectionsToAppearances(rawAppearances, cardCorrections);
   lastAppearances = appearances;
-  const sig = appearances
-    .map((a) => `${a.cardId}|${a.tFirstSec.toFixed(2)}|${a.tLastSec.toFixed(2)}|${a.sightings}|${a.bestScore.toFixed(3)}`)
-    .join(";");
+  const corrSig = [...cardCorrections.entries()]
+    .map(([k, v]) => (v.kind === "replace" ? `${k}>${v.targetCardId}:${v.targetName}` : `${k}!`))
+    .sort()
+    .join(",");
+  const sig = `${corrSig}##${appearances
+    .map((a) => `${a.cardId}|${a.name ?? ""}|${a.tFirstSec.toFixed(2)}|${a.tLastSec.toFixed(2)}|${a.sightings}|${a.bestScore.toFixed(3)}`)
+    .join(";")}`;
   if (sig === lastTimelineSignature) return;
   lastTimelineSignature = sig;
 
+  const { byCardId: fixedCardIds, rawIdByDisplayedCardId } = correctedDisplayKeys(rawAppearances, cardCorrections);
   const timelineRows = groupTimelineEntries(appearances);
   const deckRows = groupDecklistEntries(appearances);
   decklistCountEl.textContent = String(deckRows.length);
@@ -2062,16 +2625,32 @@ function renderTimeline(appearances: readonly CardAppearance[]): void {
       nameEl.textContent = "On the table at the start";
       subEl.textContent = row.summaryNames;
       btn.addEventListener("click", () => {
-        seekToAppearance(row.primary);
+        seekToAppearance(row.primary, rawIdByDisplayedCardId.get(row.primary.cardId));
       });
       main.append(nameEl, subEl);
       btn.append(lead, main);
     } else {
+      const isFixed = fixedCardIds.has(row.appearance.cardId);
       nameEl.textContent = row.appearance.name ?? row.appearance.cardId;
-      subEl.textContent = row.appearance.cardId;
-      btn.addEventListener("click", () => seekToAppearance(row.appearance));
+      subEl.textContent = displayCardIdLabel(row.appearance.cardId, "Custom name");
+      btn.addEventListener("click", () => {
+        seekToAppearance(row.appearance, rawIdByDisplayedCardId.get(row.appearance.cardId));
+      });
       main.append(nameEl, subEl);
       btn.append(lead, main);
+      if (isFixed) {
+        const tag = document.createElement("span");
+        tag.className = "studio-state-tag";
+        tag.dataset.state = "fixed";
+        tag.textContent = "Fixed";
+        btn.append(tag);
+      } else if (row.lowConfidence) {
+        const tag = document.createElement("span");
+        tag.className = "studio-state-tag";
+        tag.dataset.state = "check";
+        tag.textContent = "Check";
+        btn.append(tag);
+      }
     }
 
     li.append(btn);
@@ -2083,7 +2662,10 @@ function renderTimeline(appearances: readonly CardAppearance[]): void {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "studio-row-btn";
-    btn.addEventListener("click", () => seekToAppearance(entry.appearance));
+    const isFixed = fixedCardIds.has(entry.cardId);
+    btn.addEventListener("click", () => {
+      seekToAppearance(entry.appearance, rawIdByDisplayedCardId.get(entry.cardId));
+    });
 
     const lead = document.createElement("span");
     lead.className = "studio-row-lead";
@@ -2096,9 +2678,23 @@ function renderTimeline(appearances: readonly CardAppearance[]): void {
     nameEl.textContent = entry.name;
     const subEl = document.createElement("span");
     subEl.className = "studio-row-sub";
-    subEl.textContent = `${entry.cardId} · ${entry.sightings} ${entry.sightings === 1 ? "frame" : "frames"}`;
+    const idLabel = displayCardIdLabel(entry.cardId);
+    subEl.textContent = `${idLabel} · ${entry.sightings} ${entry.sightings === 1 ? "frame" : "frames"}`;
     main.append(nameEl, subEl);
     btn.append(lead, main);
+    if (isFixed) {
+      const tag = document.createElement("span");
+      tag.className = "studio-state-tag";
+      tag.dataset.state = "fixed";
+      tag.textContent = "Fixed";
+      btn.append(tag);
+    } else if (entry.lowConfidence) {
+      const tag = document.createElement("span");
+      tag.className = "studio-state-tag";
+      tag.dataset.state = "check";
+      tag.textContent = "Check";
+      btn.append(tag);
+    }
 
     li.append(btn);
     decklistList.append(li);
@@ -2262,14 +2858,16 @@ function processPointerMove(
   const hit = lastStageBoxes[hitIdx]!;
   if (hitChanged || opts?.forceRefresh) {
     updateHoverPillForBox(hit, clientX, clientY, rect);
-    if (hit.cardId) {
+    if (hit.cardId && cardFixEditor.hidden) {
       showSelectedCardInfo({
         name: hit.name ?? hit.cardId,
         cardId: hit.cardId,
+        rawCardId: hit.rawCardId ?? hit.cardId,
         metaLine: hit.metaLine,
         state: hit.state,
         sampleThumb: hit.sampleThumb,
         landscape: hit.landscape,
+        corrected: hit.corrected,
       });
     }
   } else {
@@ -2331,10 +2929,12 @@ analyzeMediaWrap.addEventListener("click", (event) => {
   showSelectedCardInfo({
     name: hit.name ?? hit.cardId ?? "Unrecognized card",
     cardId: hit.cardId,
+    rawCardId: hit.rawCardId ?? hit.cardId,
     metaLine: hit.metaLine,
     state: hit.state,
     sampleThumb: hit.sampleThumb,
     landscape: hit.landscape,
+    corrected: hit.corrected,
   });
   drawStageBoxes(lastStageBoxes, lastStageFrameSize.width, lastStageFrameSize.height);
   renderDetectedStageList(lastStageBoxes);
@@ -2349,15 +2949,18 @@ analyzeMediaWrap.addEventListener("pointerleave", () => {
     drawStageBoxes(lastStageBoxes, lastStageFrameSize.width, lastStageFrameSize.height);
   }
   hoverPill.hidden = true;
+  if (!cardFixEditor.hidden) return;
   if (selectedBoxIdx !== null && lastStageBoxes[selectedBoxIdx]?.cardId) {
     const sel = lastStageBoxes[selectedBoxIdx]!;
     showSelectedCardInfo({
       name: sel.name ?? sel.cardId!,
       cardId: sel.cardId,
+      rawCardId: sel.rawCardId ?? sel.cardId,
       metaLine: sel.metaLine,
       state: sel.state,
       sampleThumb: sel.sampleThumb,
       landscape: sel.landscape,
+      corrected: sel.corrected,
     });
   } else if (!seekHighlight && lastStageBoxes.length === 0) {
     resetSelectedCard();
@@ -2438,7 +3041,7 @@ async function runVideoLoopTick(expectedGen: number): Promise<void> {
   scheduleNextFrame(adaptiveLoopDelayMs(elapsedMs), expectedGen);
 }
 
-function syncRecordedFrameAtTime(tSec: number, preferCardId?: string): void {
+function syncRecordedFrameAtTime(tSec: number, preferCardId?: string, preferRawCardId?: string): void {
   if (mediaMode !== "recorded-clip" || !activeRecordedReplay) return;
   const frame = findReplayFrameAtTime(activeRecordedReplay.frames, tSec);
   if (!frame) return;
@@ -2451,7 +3054,7 @@ function syncRecordedFrameAtTime(tSec: number, preferCardId?: string): void {
   lastStageFrameSize = { width: w, height: h };
   const built = stageBoxesFromRecordedFrame(activeRecordedReplay, frameIdx, w, h);
   lastRawStageBoxes = [];
-  lastStageBoxes = built.boxes;
+  applyStageBoxesFromSource(built.boxes);
   lastHandPolys = built.hands;
   for (const item of lastStageBoxes) {
     if (item.cardId && item.state !== "hand") {
@@ -2461,16 +3064,21 @@ function syncRecordedFrameAtTime(tSec: number, preferCardId?: string): void {
   if (preferCardId) {
     selectedCardId = preferCardId;
   }
-  selectedBoxIdx = reconcileSelectedBoxIndex(lastStageBoxes, selectedCardId);
-  if (selectedBoxIdx !== null) {
+  if (preferRawCardId) {
+    selectedRawCardId = preferRawCardId;
+  }
+  selectedBoxIdx = reconcileSelectedBoxIndex(lastStageBoxes, selectedCardId, selectedRawCardId);
+  if (selectedBoxIdx !== null && cardFixEditor.hidden) {
     const sel = lastStageBoxes[selectedBoxIdx]!;
     showSelectedCardInfo({
       name: sel.name ?? sel.cardId!,
       cardId: sel.cardId,
+      rawCardId: sel.rawCardId ?? sel.cardId,
       metaLine: sel.metaLine,
       state: sel.state,
+      corrected: sel.corrected,
     });
-  } else if (!preferCardId && selectedCardId === null) {
+  } else if (!preferCardId && selectedCardId === null && cardFixEditor.hidden) {
     const first = lastStageBoxes.findIndex((b) => b.cardId !== null);
     if (first >= 0) {
       selectedBoxIdx = first;
@@ -2478,8 +3086,10 @@ function syncRecordedFrameAtTime(tSec: number, preferCardId?: string): void {
       showSelectedCardInfo({
         name: sel.name ?? sel.cardId!,
         cardId: sel.cardId,
+        rawCardId: sel.rawCardId ?? sel.cardId,
         metaLine: sel.metaLine,
         state: sel.state,
+        corrected: sel.corrected,
       });
     }
   }
@@ -2590,14 +3200,18 @@ function stopMedia(): void {
   hoveredBoxIdx = null;
   selectedBoxIdx = null;
   selectedCardId = null;
+  selectedRawCardId = null;
+  selectedOriginalName = "";
   seekHighlight = null;
   lastRawStageBoxes = [];
+  lastSourceStageBoxes = [];
   lastStageBoxes = [];
   lastHandPolys = [];
   lastStageFrameSize = null;
   analyzeStage.dataset.liveFrames = "0";
   analyzeStage.dataset.liveBoxes = "0";
   clearCanvas();
+  resetCardCorrections();
   renderDetectedStageList([]);
   resetSelectedCard();
   resetTimelineUi();
@@ -2749,7 +3363,7 @@ function openSamplePhoto(key: RemoteGameKey): void {
     lastStageFrameSize = { width: w, height: h };
     const converted = stageBoxesFromSample(sample, w, h);
     lastRawStageBoxes = [];
-    lastStageBoxes = converted.boxes;
+    applyStageBoxesFromSource(converted.boxes);
     lastHandPolys = converted.hands;
     const firstRecognizedIdx = lastStageBoxes.findIndex((b) => b.cardId !== null);
     const defaultTargetIdx =
@@ -2764,10 +3378,12 @@ function openSamplePhoto(key: RemoteGameKey): void {
       showSelectedCardInfo({
         name: sel.name ?? sel.cardId!,
         cardId: sel.cardId,
+        rawCardId: sel.rawCardId ?? sel.cardId,
         metaLine: sel.metaLine,
         state: sel.state,
         sampleThumb: sel.sampleThumb,
         landscape: sel.landscape,
+        corrected: sel.corrected,
       });
     }
   };
@@ -2996,7 +3612,7 @@ async function analyzeCurrentImage(restoreSampleOnCancel: RemoteGameKey | null =
 
     lastHandPolys = [];
     lastRawStageBoxes = reply.stageBoxes;
-    lastStageBoxes = materializeStageBoxes(reply.stageBoxes, reply.frameWidth);
+    applyStageBoxesFromSource(materializeStageBoxes(reply.stageBoxes, reply.frameWidth));
     lastStageFrameSize = { width: reply.frameWidth, height: reply.frameHeight };
     const firstAcceptedIdx = lastStageBoxes.findIndex((b) => b.cardId !== null);
     if (firstAcceptedIdx >= 0) {
@@ -3005,8 +3621,10 @@ async function analyzeCurrentImage(restoreSampleOnCancel: RemoteGameKey | null =
       showSelectedCardInfo({
         name: firstAccepted.name ?? firstAccepted.cardId!,
         cardId: firstAccepted.cardId,
+        rawCardId: firstAccepted.rawCardId ?? firstAccepted.cardId,
         metaLine: firstAccepted.metaLine,
         state: firstAccepted.state,
+        corrected: firstAccepted.corrected,
       });
     } else {
       resetSelectedCard();
@@ -3085,9 +3703,9 @@ async function analyzeVideoStep(
       seekHighlight = null;
       lastHandPolys = [];
       lastRawStageBoxes = reply.stageBoxes;
-      lastStageBoxes = materializeStageBoxes(reply.stageBoxes, reply.frameWidth);
+      applyStageBoxesFromSource(materializeStageBoxes(reply.stageBoxes, reply.frameWidth));
       lastStageFrameSize = { width: reply.frameWidth, height: reply.frameHeight };
-      selectedBoxIdx = reconcileSelectedBoxIndex(lastStageBoxes, selectedCardId);
+      selectedBoxIdx = reconcileSelectedBoxIndex(lastStageBoxes, selectedCardId, selectedRawCardId);
       syncHoverAtLastPointer({ skipDraw: true });
       drawStageBoxes(lastStageBoxes, reply.frameWidth, reply.frameHeight);
       for (const item of lastStageBoxes) {
@@ -3096,14 +3714,16 @@ async function analyzeVideoStep(
         }
       }
       renderDetectedStageList(lastStageBoxes);
-      if (selectedBoxIdx === null && hoveredBoxIdx === null && selectedCardId === null) {
+      if (selectedBoxIdx === null && hoveredBoxIdx === null && selectedCardId === null && cardFixEditor.hidden) {
         const firstRecognized = lastStageBoxes.find((b) => b.cardId !== null);
         if (firstRecognized) {
           showSelectedCardInfo({
             name: firstRecognized.name ?? firstRecognized.cardId!,
             cardId: firstRecognized.cardId,
+            rawCardId: firstRecognized.rawCardId ?? firstRecognized.cardId,
             metaLine: firstRecognized.metaLine,
             state: firstRecognized.state,
+            corrected: firstRecognized.corrected,
           });
         }
       }
@@ -3383,7 +4003,7 @@ btnWebcamMirror.addEventListener("click", () => {
   analyzeVideo.dataset.mirror = String(webcamMirrored);
   btnWebcamMirror.setAttribute("aria-pressed", String(webcamMirrored));
   if (lastRawStageBoxes.length > 0 && lastStageFrameSize) {
-    lastStageBoxes = materializeStageBoxes(lastRawStageBoxes, lastStageFrameSize.width);
+    applyStageBoxesFromSource(materializeStageBoxes(lastRawStageBoxes, lastStageFrameSize.width));
     drawStageBoxes(lastStageBoxes, lastStageFrameSize.width, lastStageFrameSize.height);
   }
 });
@@ -3490,7 +4110,7 @@ btnExportCsv.addEventListener("click", () => {
     if (recognized.length === 0) return;
     const rows = [
       ["card_id", "card_name", "state"].join(","),
-      ...recognized.map((b) => [csvCell(b.cardId!), csvCell(b.name ?? b.cardId!), canonicalStateLabel(b.state)].join(",")),
+      ...recognized.map((b) => [csvCell(displayCardIdLabel(b.cardId!, "CUSTOM")), csvCell(b.name ?? b.cardId!), canonicalStateLabel(b.state)].join(",")),
     ];
     downloadBlob(new Blob([`${rows.join("\n")}\n`], { type: "text/csv;charset=utf-8" }), "tabletopcv-cards.csv");
     showExportNote("Downloaded card list CSV.");
@@ -3503,7 +4123,7 @@ btnExportCsv.addEventListener("click", () => {
     ["card_id", "card_name", "appearances", "first_seen", "best_score"].join(","),
     ...entries.map((entry) =>
       [
-        csvCell(entry.cardId),
+        csvCell(displayCardIdLabel(entry.cardId, "CUSTOM")),
         csvCell(entry.name),
         String(entry.sightings),
         formatTimestamp(entry.firstSec),
@@ -3519,15 +4139,18 @@ btnExportJson.addEventListener("click", () => {
   if (isPhotoMode()) {
     const recognized = lastStageBoxes.filter((b) => b.cardId !== null);
     if (recognized.length === 0) return;
+    const correctionsList = serializeCorrectionsForExport(cardCorrections);
     const payload = {
       game: currentGameLabel(),
       generatedAt: new Date().toISOString(),
       cards: recognized.map((b) => ({
-        cardId: b.cardId,
+        cardId: displayCardIdLabel(b.cardId!, "CUSTOM"),
         name: b.name,
         state: canonicalStateLabel(b.state),
         ...(typeof b.confidencePct === "number" ? { matchPct: b.confidencePct } : {}),
+        ...(b.corrected ? { edited: true } : {}),
       })),
+      ...(correctionsList.length > 0 ? { corrections: correctionsList } : {}),
     };
     downloadBlob(new Blob([`${JSON.stringify(payload, null, 2)}\n`], { type: "application/json" }), "tabletopcv-frame.json");
     showExportNote("Downloaded frame JSON.");
@@ -3535,17 +4158,19 @@ btnExportJson.addEventListener("click", () => {
   }
 
   if (lastAppearances.length === 0) return;
+  const correctionsList = serializeCorrectionsForExport(cardCorrections);
   const payload = {
     game: activeEngineMeta?.label ?? currentGameLabel(),
     generatedAt: new Date().toISOString(),
     appearances: lastAppearances.map((a) => ({
-      cardId: a.cardId,
+      cardId: displayCardIdLabel(a.cardId, "CUSTOM"),
       name: a.name,
       tFirstSec: Number(a.tFirstSec.toFixed(2)),
       tLastSec: Number(a.tLastSec.toFixed(2)),
       sightings: a.sightings,
       bestScore: Number(a.bestScore.toFixed(4)),
     })),
+    ...(correctionsList.length > 0 ? { corrections: correctionsList } : {}),
   };
   downloadBlob(new Blob([`${JSON.stringify(payload, null, 2)}\n`], { type: "application/json" }), "tabletopcv-replay.json");
   showExportNote("Downloaded replay JSON.");

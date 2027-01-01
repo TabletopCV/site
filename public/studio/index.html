@@ -256,6 +256,15 @@
                 <button type="button" role="tab" class="studio-rtab" id="tab-onscreen" aria-controls="panel-onscreen" aria-selected="false" tabindex="-1">On screen <b id="detected-count">0</b></button>
               </div>
 
+              <!-- Compact Fixes Summary Bar (hidden until the user edits or hides a card) -->
+              <div class="studio-fix-bar" id="card-fix-summary-bar" hidden>
+                <span class="studio-fix-bar-text" id="card-fix-summary-text"></span>
+                <div class="studio-fix-bar-actions">
+                  <button type="button" class="studio-link-btn" id="btn-fix-undo">Undo</button>
+                  <button type="button" class="studio-link-btn" id="btn-fix-reset">Reset</button>
+                </div>
+              </div>
+
               <!-- Selected Card Strip -->
               <div class="studio-sel-strip" id="selected-card-strip">
                 <div class="studio-sel-empty" id="selected-card-empty">
@@ -274,7 +283,25 @@
                     <span class="studio-sel-id" id="selected-card-meta"></span>
                     <a class="studio-attribution" id="selected-card-attr" href="https://riftsight.gg" target="_blank" rel="noopener noreferrer" hidden></a>
                   </div>
-                  <span class="studio-state-tag" id="selected-state-badge" hidden>Locked</span>
+                  <div class="studio-sel-actions">
+                    <span class="studio-state-tag" id="selected-state-badge" hidden>Locked</span>
+                    <div class="studio-sel-fix-btns">
+                      <button type="button" class="studio-fix-trigger" id="btn-fix-card" aria-expanded="false" aria-controls="card-fix-editor" hidden>Fix card</button>
+                      <button type="button" class="studio-link-btn studio-fix-revert" id="btn-revert-card" hidden>Revert</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="studio-fix-editor" id="card-fix-editor" hidden>
+                  <div class="studio-fix-head">
+                    <label class="studio-fix-label" for="card-fix-input" id="card-fix-label">Replace with the right card</label>
+                    <button type="button" class="studio-link-btn" id="btn-fix-cancel">Cancel</button>
+                  </div>
+                  <input id="card-fix-input" class="studio-input studio-fix-input" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="card-fix-results" aria-describedby="card-fix-hint" placeholder="Search card name or set ID..." autocomplete="off" spellcheck="false">
+                  <p class="studio-fix-hint" id="card-fix-hint">Pick a match to update the timeline, decklist, and exports immediately.</p>
+                  <ul class="studio-fix-results" id="card-fix-results" role="listbox" aria-label="Matching cards" hidden></ul>
+                  <div class="studio-fix-foot">
+                    <button type="button" class="studio-fix-dismiss" id="btn-dismiss-card">Hide false hit</button>
+                  </div>
                 </div>
               </div>
 
