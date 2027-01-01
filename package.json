@@ -15,7 +15,7 @@
     "qa": "node scripts/qa-screenshots.mjs"
   },
   "dependencies": {
-    "@tabletopcv/core": "0.25.0",
+    "@tabletopcv/core": "0.26.0",
     "onnxruntime-web": "1.29.0"
   },
   "devDependencies": {

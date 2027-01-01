@@ -32,14 +32,20 @@ import {
   validatePackBankBytes,
   validatePackCatalog,
   validatePackManifest,
+  validatePackSpatialBytes,
 } from "@tabletopcv/core";
 import {
   BoardGraph,
   type BoardStepResult,
   DEFAULT_SPATIAL_CONFIG,
+  type LayoutSuggestion,
   LazyRangeSpatialIndex,
+  parseSpatialIndex,
   quadTiltDeg,
   SpatialStage,
+  type TableEventV2,
+  TableLayout,
+  TableStateV2,
   type TrackSnapshot,
 } from "@tabletopcv/core/experimental";
 import {
@@ -54,7 +60,9 @@ import {
   buildHostedPackZipFromLocal,
   type ByteProgressCb,
   createCappedAbortableFetch,
+  extractNormalizedHands,
   formatBytes,
+  isStudioTableLayout,
   SharedInFlight,
 } from "./studio-helpers.js";
 import type {
@@ -66,6 +74,7 @@ import type {
   EngineTarget,
   MainToWorkerMessage,
   RemoteGameKey,
+  StudioTableLayout,
   WorkerStageBox,
   WorkerToMainMessage,
 } from "./studio-protocol.js";
@@ -182,6 +191,7 @@ interface CustomPackBundle {
   spatialUrl?: string | null;
   spatialSha256?: string | null;
   spatialBytes?: number | null;
+  spatialData?: Uint8Array | null;
 }
 
 interface ActiveEngine {
@@ -246,10 +256,14 @@ let lastBuiltPack: {
   manifest: PackManifestV1;
   catalogBytes: Uint8Array;
   bankBytes: Uint8Array;
+  spatialBytes: Uint8Array | null;
 } | null = null;
 let customLocalBundle: CustomPackBundle | null = null;
 let activeEngine: ActiveEngine | null = null;
 let activeScanner: CardAppearanceScanner | null = null;
+let activeTableState: TableStateV2 | null = null;
+let currentTableLayout: StudioTableLayout = "unset";
+let tableStateSessionSeq = 0;
 let lastBoostKey = "";
 let lastBoostIds = new Set<string>();
 let lastBoostSummary: BoostSummary = { totalLines: 0, matchedLines: 0, boostedCount: 0 };
@@ -343,6 +357,7 @@ function isStale(sessionToken: number): boolean {
 function clearActiveScanner(): void {
   activeScanner?.reset();
   activeScanner = null;
+  activeTableState = null;
 }
 
 async function probeExecutionProviders(): Promise<ExecutionProvider[]> {
@@ -823,6 +838,22 @@ async function attachRemoteSpatial(
   }
 }
 
+function attachLocalSpatial(
+  engine: ActiveEngine,
+  bundle: CustomPackBundle,
+  embedder: Embedder,
+): void {
+  if (!bundle.spatialData || !embedder.spatialShape) return;
+  try {
+    const parsed = parseSpatialIndex(bundle.spatialData);
+    const shapeProblem = spatialShapeMismatch(parsed, embedder.spatialShape);
+    if (shapeProblem) return;
+    engine.pipeline.setSpatial(new SpatialStage(parsed, DEFAULT_SPATIAL_CONFIG));
+  } catch {
+    // Spatial reranking is optional; continue with base vector matching.
+  }
+}
+
 function buildEngineMetadata(
   key: string,
   label: string,
@@ -1033,7 +1064,9 @@ async function ensureEngine(
         ensureEmbedder(customBuiltBundle.modelProfile, onProgress, onEmbBytes, ac.signal),
       ]);
       if (isStale(sessionToken) || ac.signal.aborted) return null;
-      activeEngine = buildPipelineFromBundle("built", customBuiltBundle, detector, embedder);
+      const builtEngine = buildPipelineFromBundle("built", customBuiltBundle, detector, embedder);
+      attachLocalSpatial(builtEngine, customBuiltBundle, embedder);
+      activeEngine = builtEngine;
       lastBoostKey = "";
       return activeEngine;
     }
@@ -1046,7 +1079,9 @@ async function ensureEngine(
         ensureEmbedder(customLocalBundle.modelProfile, onProgress, onEmbBytes, ac.signal),
       ]);
       if (isStale(sessionToken) || ac.signal.aborted) return null;
-      activeEngine = buildPipelineFromBundle("local-pack", customLocalBundle, detector, embedder);
+      const localEngine = buildPipelineFromBundle("local-pack", customLocalBundle, detector, embedder);
+      attachLocalSpatial(localEngine, customLocalBundle, embedder);
+      activeEngine = localEngine;
       lastBoostKey = "";
       return activeEngine;
     }
@@ -1187,6 +1222,7 @@ async function handleRegisterLocalPack(
   manifestRaw: Record<string, unknown>,
   catBuf: ArrayBuffer,
   bankBuf: ArrayBuffer,
+  spatialBuf: ArrayBuffer | undefined,
   boostLines: readonly string[],
 ): Promise<void> {
   if (isStale(sessionToken)) {
@@ -1220,6 +1256,18 @@ async function handleRegisterLocalPack(
     ...(catCheck.cardIds ? { catalogCardIds: catCheck.cardIds } : {}),
   });
   const allIssues = [...catCheck.issues, ...bankIssues];
+  let spatialData: Uint8Array | null = null;
+  if (spatialBuf && bankRef.spatialSha256 && bankRef.spatialBytes !== undefined) {
+    const candidateSpatial = new Uint8Array(spatialBuf);
+    if (candidateSpatial.byteLength > PACK_LIMITS.spatialBytes) {
+      throw new Error(`${bankRef.spatialPath ?? "spatial.bin"} exceeds ${formatBytes(PACK_LIMITS.spatialBytes)} cap.`);
+    }
+    const spIssues = await validatePackSpatialBytes(candidateSpatial, bankRef);
+    allIssues.push(...spIssues);
+    if (spIssues.length === 0) {
+      spatialData = candidateSpatial;
+    }
+  }
   if (allIssues.length > 0) throw new Error(allIssues.map((i) => i.message).join("; "));
 
   const parsedCat = parseCatalog(JSON.parse(new TextDecoder().decode(catBytes)));
@@ -1243,6 +1291,9 @@ async function handleRegisterLocalPack(
     acceptTau: bankRef.acceptTau,
     acceptDelta: bankRef.acceptDelta,
     rotationRetry: bankRef.rotationRetry ?? true,
+    spatialSha256: spatialData ? (bankRef.spatialSha256 ?? null) : null,
+    spatialBytes: spatialData ? spatialData.byteLength : null,
+    spatialData,
   };
   if (activeEngine?.key === "local-pack") {
     activeEngine = null;
@@ -1346,10 +1397,14 @@ async function handlePushFrame(
   rgba: ArrayBuffer,
   tSec: number,
   boostLines: readonly string[],
+  requestedLayout?: StudioTableLayout,
 ): Promise<void> {
   if (isStale(sessionToken)) {
     post({ type: "stale", requestId, sessionToken });
     return;
+  }
+  if (requestedLayout !== undefined && isStudioTableLayout(requestedLayout)) {
+    currentTableLayout = requestedLayout;
   }
   const frameData = new Uint8ClampedArray(rgba);
   const runOnce = async () => {
@@ -1364,10 +1419,47 @@ async function handlePushFrame(
         disappearAfterSec: 4.0,
         ...currentAllowlistOpts(),
       });
+      tableStateSessionSeq += 1;
+      activeTableState = new TableStateV2(TableLayout.preset(currentTableLayout), {
+        sessionId: `studio-${tableStateSessionSeq}`,
+        emitSnapshots: false,
+      });
+    } else if (!activeTableState) {
+      tableStateSessionSeq += 1;
+      activeTableState = new TableStateV2(TableLayout.preset(currentTableLayout), {
+        sessionId: `studio-${tableStateSessionSeq}`,
+        emitSnapshots: false,
+      });
     }
     const scanner = activeScanner;
+    const tableState = activeTableState;
+    const preludeEvents: TableEventV2[] = [];
+    if (tableState.layout.layout !== currentTableLayout) {
+      preludeEvents.push(tableState.setLayout(TableLayout.preset(currentTableLayout), { tSec }));
+    }
     const step = await scanner.push({ data: frameData, width, height }, tSec);
-    return { engine, scanner, step, boost };
+    if (activeScanner !== scanner || activeTableState !== tableState) {
+      return null;
+    }
+    let newTableEvents: readonly TableEventV2[] = preludeEvents;
+    let layoutSuggestion: LayoutSuggestion | null = null;
+    if (step.boardStep) {
+      const fw = step.analysis?.frame.width ?? width;
+      const fh = step.analysis?.frame.height ?? height;
+      const hands = step.analysis
+        ? extractNormalizedHands(step.analysis.boxes, HAND_CLASS, fw, fh)
+        : [];
+      const tableStep = tableState.step(step.boardStep, {
+        frameSize: [fw, fh],
+        hands,
+        emitSnapshot: false,
+      });
+      newTableEvents = preludeEvents.length > 0 ? [...preludeEvents, ...tableStep.events] : tableStep.events;
+      if (currentTableLayout === "unset") {
+        layoutSuggestion = tableState.suggestLayout({ hands: tableStep.hands });
+      }
+    }
+    return { engine, scanner, tableState, step, boost, newTableEvents, layoutSuggestion };
   };
 
   let out;
@@ -1382,7 +1474,7 @@ async function handlePushFrame(
       throw err;
     }
   }
-  if (!out || isStale(sessionToken) || activeScanner !== out.scanner) {
+  if (!out || isStale(sessionToken) || activeScanner !== out.scanner || activeTableState !== out.tableState) {
     post({ type: "stale", requestId, sessionToken });
     return;
   }
@@ -1406,6 +1498,10 @@ async function handlePushFrame(
     appearances: out.scanner.appearances(),
     analyzeMs: out.step.analysis?.timings.analyzeMs ?? null,
     boost: out.boost,
+    tableSessionId: out.tableState.config.sessionId,
+    tableLayout: currentTableLayout,
+    newTableEvents: out.newTableEvents,
+    layoutSuggestion: out.layoutSuggestion,
   });
 }
 
@@ -1457,6 +1553,7 @@ async function handleBuildPack(
         acceptDelta: 0.05,
         rotationRetry: true,
         streamMatchers: { twitchCategories: [...spec.twitchCategories], youtubeTitlePatterns: [] },
+        spatial: "auto",
         batchSize: 8,
         signal: abortController.signal,
         onProgress: (done, total, elapsedMs) => {
@@ -1515,6 +1612,7 @@ async function handleBuildPack(
     const parsedCat = parseCatalog(JSON.parse(new TextDecoder().decode(built.catalogBytes)));
     if (typeof parsedCat === "string") throw new Error(parsedCat);
 
+    const spatialBytes = built.spatialBytes ?? null;
     customBuiltBundle = {
       label: spec.displayName,
       packId: spec.packId,
@@ -1526,11 +1624,15 @@ async function handleBuildPack(
       acceptTau: built.manifest.banks[0]!.acceptTau,
       acceptDelta: built.manifest.banks[0]!.acceptDelta,
       rotationRetry: built.manifest.banks[0]!.rotationRetry ?? true,
+      spatialSha256: built.manifest.banks[0]!.spatialSha256 ?? null,
+      spatialBytes: spatialBytes ? spatialBytes.byteLength : null,
+      spatialData: spatialBytes,
     };
     lastBuiltPack = {
       manifest: built.manifest,
       catalogBytes: built.catalogBytes,
       bankBytes: built.bankBytes,
+      spatialBytes,
     };
     if (activeEngine?.key === "built") {
       activeEngine = null;
@@ -1564,6 +1666,8 @@ async function handleBuildPack(
         displayName: spec.displayName,
         cardCount: parsedCat.cards.length,
         bankSize: built.bankBytes.byteLength,
+        spatialSize: spatialBytes ? spatialBytes.byteLength : null,
+        fileCount: spatialBytes ? 4 : 3,
         sha256: built.manifest.banks[0]!.sha256,
         metadata,
         zipBytes: zipBuf,
@@ -1668,6 +1772,7 @@ ctx.addEventListener("message", (event: MessageEvent<MainToWorkerMessage>) => {
           manifest: lastBuiltPack.manifest,
           catalogBytes: lastBuiltPack.catalogBytes,
           bankBytes: lastBuiltPack.bankBytes,
+          ...(lastBuiltPack.spatialBytes ? { spatialBytes: lastBuiltPack.spatialBytes } : {}),
           baseUrl: msg.baseUrl,
           ...(msg.artUrlTemplate !== undefined ? { artUrlTemplate: msg.artUrlTemplate } : {}),
           ...(msg.artAttribution !== undefined ? { artAttribution: msg.artAttribution } : {}),
@@ -1687,6 +1792,7 @@ ctx.addEventListener("message", (event: MessageEvent<MainToWorkerMessage>) => {
             requestId: msg.requestId,
             packId: lastBuiltPack.manifest.packId,
             manifestUrl: res.manifestUrl,
+            fileCount: res.fileCount,
             zipBytes: zipBuf,
           },
           [zipBuf],
@@ -1775,6 +1881,7 @@ ctx.addEventListener("message", (event: MessageEvent<MainToWorkerMessage>) => {
             msg.manifestRaw,
             msg.catBytes,
             msg.bankBytes,
+            msg.spatialBytes,
             msg.boostLines,
           ),
         (err) => {
@@ -1802,6 +1909,51 @@ ctx.addEventListener("message", (event: MessageEvent<MainToWorkerMessage>) => {
           }
           const boost = applyBoostLines(activeEngine, msg.boostLines);
           post({ type: "boostResult", requestId: msg.requestId, sessionToken: msg.sessionToken, boost });
+        },
+        (err) => {
+          if (!isStale(msg.sessionToken)) {
+            post({
+              type: "error",
+              requestId: msg.requestId,
+              sessionToken: msg.sessionToken,
+              message: err instanceof Error ? err.message : String(err),
+            });
+          }
+        },
+      );
+      return;
+    }
+
+    case "setTableLayout": {
+      enqueue(
+        async () => {
+          if (isStale(msg.sessionToken)) {
+            post({ type: "stale", requestId: msg.requestId, sessionToken: msg.sessionToken });
+            return;
+          }
+          if (!isStudioTableLayout(msg.layout)) {
+            throw new Error(`Unsupported table layout ${JSON.stringify(msg.layout)}.`);
+          }
+          currentTableLayout = msg.layout;
+          const newTableEvents: TableEventV2[] = [];
+          let tableSessionId: string | null = null;
+          let layoutSuggestion: LayoutSuggestion | null = null;
+          if (activeTableState) {
+            tableSessionId = activeTableState.config.sessionId;
+            newTableEvents.push(activeTableState.setLayout(TableLayout.preset(currentTableLayout)));
+            if (currentTableLayout === "unset") {
+              layoutSuggestion = activeTableState.suggestLayout();
+            }
+          }
+          post({
+            type: "tableLayoutResult",
+            requestId: msg.requestId,
+            sessionToken: msg.sessionToken,
+            layout: currentTableLayout,
+            tableSessionId,
+            newTableEvents,
+            layoutSuggestion,
+          });
         },
         (err) => {
           if (!isStale(msg.sessionToken)) {
@@ -1863,6 +2015,7 @@ ctx.addEventListener("message", (event: MessageEvent<MainToWorkerMessage>) => {
             msg.rgba,
             msg.tSec,
             msg.boostLines,
+            msg.tableLayout,
           ),
         (err) => {
           if (!isStale(msg.sessionToken)) {

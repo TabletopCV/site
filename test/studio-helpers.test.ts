@@ -4,12 +4,14 @@
 // URL validation, CSV neutralization, and pack/card slugification.
 import { createHash } from "node:crypto";
 import { UNIVERSAL_MODEL_PROFILE, validatePackManifest, type PackManifestV1 } from "@tabletopcv/core";
+import type { TableEventV2 } from "@tabletopcv/core/experimental";
 import { describe, expect, it } from "vitest";
 
 import {
   adaptiveLoopDelayMs,
   applyCorrectionsToAppearances,
   applyCorrectionsToBoxes,
+  applyCorrectionsToTableEvents,
   applyCsvCatalogToCards,
   applyJsonCatalogToCards,
   buildHostedPackShareUrl,
@@ -23,10 +25,13 @@ import {
   cursorForStageHit,
   deriveCardFromFilename,
   displayCardIdLabel,
+  extractNormalizedHands,
   findReplayFrameAtTime,
   formatBytes,
   formatCardListText,
+  formatPlayByPlayRows,
   formatShortTime,
+  formatTableEventsJsonl,
   formatTimestamp,
   formatYoutubeTimestamps,
   groupDecklistEntries,
@@ -34,6 +39,7 @@ import {
   hitTestStageBoxes,
   isCustomCardId,
   isInVideoControlsBand,
+  isStudioTableLayout,
   makeCustomCardId,
   MAX_IMPORTED_CORRECTIONS_BYTES,
   MAX_IMPORTED_CORRECTIONS_COUNT,
@@ -1468,6 +1474,294 @@ describe("studio-helpers", () => {
         })),
       };
       expect(() => parseImportedCorrectionsJson(JSON.stringify(tooMany))).toThrow(/too many/i);
+    });
+  });
+
+  describe("spatial.bin hosted pack packaging and snippets", () => {
+    it("includes spatial.bin in hosted remote manifests and ZIP archives when provided", () => {
+      const catBytes = new TextEncoder().encode('{"game":"demo","locale":"en","cards":[{"id":"C1","name":"One","art":null}]}\n');
+      const bankBytes = new Uint8Array([0x43, 0x56, 0x42, 0x41, 0x4e, 0x4b, 0x00, 0x01, 1, 2, 3, 4]);
+      const spatialBytes = new Uint8Array([0x43, 0x56, 0x53, 0x50, 0x41, 0x54, 0x00, 0x02, 5, 6, 7, 8]);
+      const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
+      const localManifest: PackManifestV1 = {
+        schemaVersion: 1,
+        packId: "demo-spatial",
+        displayName: "Demo Spatial",
+        shortName: "Demo",
+        version: "1.0.0",
+        cardFormat: "standard",
+        languages: ["en"],
+        catalog: { path: "catalog.json", sha256: sha(catBytes), bytes: catBytes.byteLength, cardCount: 1 },
+        banks: [
+          {
+            modelProfile: UNIVERSAL_MODEL_PROFILE,
+            recognizerId: "univ-occ-v4b-soup50-dinov2-s",
+            dim: 256,
+            path: "bank.bin",
+            sha256: sha(bankBytes),
+            bytes: bankBytes.byteLength,
+            spatialPath: "spatial.bin",
+            spatialSha256: sha(spatialBytes),
+            spatialBytes: spatialBytes.byteLength,
+            acceptTau: 0.56,
+            acceptDelta: 0.05,
+            rotationRetry: true,
+          },
+        ],
+        art: { mode: "namesOnly" },
+        streamMatchers: { twitchCategories: [], youtubeTitlePatterns: [] },
+        homepage: null,
+        license: "Apache-2.0",
+      };
+
+      const fourFile = buildHostedPackZipFromLocal({
+        manifest: localManifest,
+        catalogBytes: catBytes,
+        bankBytes,
+        spatialBytes,
+        baseUrl: "https://you.github.io/demo-spatial/",
+      });
+      expect(fourFile.ok).toBe(true);
+      if (fourFile.ok) {
+        expect(fourFile.fileCount).toBe(4);
+        const zipText = new TextDecoder().decode(fourFile.zipBytes);
+        expect(zipText).toContain("spatial.bin");
+        expect(zipText).toContain("https://you.github.io/demo-spatial/spatial.bin");
+        const manifestStart = zipText.indexOf("{");
+        const manifestEnd = zipText.indexOf("\n}\n", manifestStart) + 2;
+        const parsed = JSON.parse(zipText.slice(manifestStart, manifestEnd)) as Record<string, unknown>;
+        const check = validatePackManifest(parsed, { expectedMode: "remote", modelProfile: UNIVERSAL_MODEL_PROFILE });
+        expect(check.ok).toBe(true);
+      }
+
+      // Reject mismatched spatial byte lengths instead of emitting a broken manifest.
+      const mismatched = buildHostedPackZipFromLocal({
+        manifest: localManifest,
+        catalogBytes: catBytes,
+        bankBytes,
+        spatialBytes: new Uint8Array([1, 2, 3]),
+        baseUrl: "https://you.github.io/demo-spatial/",
+      });
+      expect(mismatched.ok).toBe(false);
+      if (!mismatched.ok) expect(mismatched.error).toMatch(/byte length/i);
+
+      // Omitting spatialBytes produces a valid 3-file hosted manifest without dangling spatialUrl.
+      const threeFile = buildHostedPackZipFromLocal({
+        manifest: localManifest,
+        catalogBytes: catBytes,
+        bankBytes,
+        baseUrl: "https://you.github.io/demo-spatial/",
+      });
+      expect(threeFile.ok).toBe(true);
+      if (threeFile.ok) {
+        expect(threeFile.fileCount).toBe(3);
+        const zipText = new TextDecoder().decode(threeFile.zipBytes);
+        expect(zipText).not.toContain("spatial.bin");
+      }
+
+      const snippet4 = buildHostingCommandSnippets("Demo Spatial", "https://you.github.io/demo-spatial/", {
+        hasSpatial: true,
+      });
+      expect(snippet4?.command).toContain("tabletopcv-pack.json, catalog.json, bank.bin, and spatial.bin");
+      expect(snippet4?.hint).toContain("4 files");
+    });
+  });
+
+  describe("Level 2 play-by-play helpers", () => {
+    const sampleEvents: TableEventV2[] = [
+      {
+        schemaVersion: 2,
+        sessionId: "studio-1",
+        epoch: 1,
+        seq: 1,
+        frame: 0,
+        tMs: 0,
+        kind: "table.layout",
+        payload: { layout: { layout: "2p_lr" } },
+      },
+      {
+        schemaVersion: 2,
+        sessionId: "studio-1",
+        epoch: 1,
+        seq: 2,
+        frame: 1,
+        tMs: 1200,
+        kind: "card.entered",
+        payload: {
+          instanceId: "1:1",
+          cardId: "OGN-001",
+          name: "First Card",
+          identity: "First Card",
+          seat: "A",
+          transition: "hand_to_board",
+          box: [0.1, 0.2, 0.15, 0.25],
+        },
+      },
+      {
+        schemaVersion: 2,
+        sessionId: "studio-1",
+        epoch: 1,
+        seq: 3,
+        frame: 4,
+        tMs: 3400,
+        kind: "card.turned",
+        payload: {
+          instanceId: "1:1",
+          cardId: "OGN-001",
+          name: "First Card",
+          seat: "A",
+          fromPose: "parallel",
+          toPose: "sideways",
+          toTapped: true,
+        },
+      },
+      {
+        schemaVersion: 2,
+        sessionId: "studio-1",
+        epoch: 1,
+        seq: 4,
+        frame: 7,
+        tMs: 5600,
+        kind: "card.moved",
+        payload: {
+          instanceId: "1:1",
+          cardId: "OGN-001",
+          name: "First Card",
+          fromSeat: "A",
+          toSeat: "B",
+          transition: "board_to_board",
+          relinked: true,
+          gapMs: 1400,
+        },
+      },
+      {
+        schemaVersion: 2,
+        sessionId: "studio-1",
+        epoch: 1,
+        seq: 5,
+        frame: 9,
+        tMs: 7800,
+        kind: "card.left",
+        payload: {
+          instanceId: "1:2",
+          cardId: "OGN-002",
+          name: "False Glare",
+          reason: "replaced",
+          transition: "board_to_discard",
+        },
+      },
+      {
+        schemaVersion: 2,
+        sessionId: "studio-1",
+        epoch: 2,
+        seq: 6,
+        frame: 10,
+        tMs: 9000,
+        kind: "table.reset",
+        payload: { reason: "discontinuity", newEpoch: 2 },
+      },
+    ];
+
+    it("validates Studio table layouts and clamps normalized hand boxes", () => {
+      expect(isStudioTableLayout("unset")).toBe(true);
+      expect(isStudioTableLayout("2p_lr")).toBe(true);
+      expect(isStudioTableLayout("2p_tb")).toBe(true);
+      expect(isStudioTableLayout("2p_lr_upright")).toBe(true);
+      expect(isStudioTableLayout("solo")).toBe(true);
+      expect(isStudioTableLayout("4p_quadrants")).toBe(false);
+      expect(isStudioTableLayout("__proto__")).toBe(false);
+
+      const hands = extractNormalizedHands(
+        [
+          { cls: 0, box: [10, 10, 50, 50] },
+          { cls: 2, box: [-20, 50, 120, 100] },
+          { cls: 2, box: [900, 400, 200, 200] },
+          { cls: 2, box: [1000, 500, 0, 50] },
+          { cls: 2, box: [Number.NaN, 10, 20, 20] },
+        ],
+        2,
+        1000,
+        500,
+      );
+      expect(hands).toHaveLength(2);
+      expect(hands[0]![0]).toBeCloseTo(0, 6);
+      expect(hands[0]![1]).toBeCloseTo(0.1, 6);
+      expect(hands[0]![2]).toBeCloseTo(0.1, 6);
+      expect(hands[0]![3]).toBeCloseTo(0.2, 6);
+      expect(hands[1]![0]).toBeCloseTo(0.9, 6);
+      expect(hands[1]![1]).toBeCloseTo(0.8, 6);
+      expect(hands[1]![2]).toBeCloseTo(0.1, 6);
+      expect(hands[1]![3]).toBeCloseTo(0.2, 6);
+      expect(extractNormalizedHands([{ cls: 2, box: [0, 0, 10, 10] }], 2, 0, 500)).toEqual([]);
+    });
+
+    it("applies user corrections to TableEventV2 records and emits canonical sorted-key JSONL", () => {
+      const corrections = new Map<string, CardCorrection>([
+        [
+          "OGN-001",
+          {
+            kind: "replace",
+            originalCardId: "OGN-001",
+            originalName: "First Card",
+            targetCardId: "OGN-099",
+            targetName: "Corrected Hero",
+          },
+        ],
+        [
+          "OGN-002",
+          {
+            kind: "dismiss",
+            originalCardId: "OGN-002",
+            originalName: "False Glare",
+          },
+        ],
+      ]);
+
+      const adjusted = applyCorrectionsToTableEvents(sampleEvents, corrections);
+      expect(adjusted.map((e) => e.seq)).toEqual([1, 2, 3, 4, 6]);
+      expect(adjusted[1]!.payload.cardId).toBe("OGN-099");
+      expect(adjusted[1]!.payload.name).toBe("Corrected Hero");
+      expect(adjusted[1]!.payload.identity).toBe("Corrected Hero");
+
+      const jsonl = formatTableEventsJsonl(sampleEvents, corrections);
+      const lines = jsonl.trimEnd().split("\n");
+      expect(lines).toHaveLength(5);
+      // Canonical sorted-key JSONL puts epoch before frame before kind before payload before schemaVersion.
+      expect(lines[0]!.startsWith('{"epoch":1,"frame":0,"kind":"table.layout"')).toBe(true);
+      expect(lines[1]).toContain('"cardId":"OGN-099"');
+      expect(lines[1]).toContain('"name":"Corrected Hero"');
+      expect(jsonl).not.toContain("OGN-002");
+    });
+
+    it("formats play-by-play UI rows with Palette #1 badges, seats, transitions, and fixes", () => {
+      const corrections = new Map<string, CardCorrection>([
+        [
+          "OGN-001",
+          {
+            kind: "replace",
+            originalCardId: "OGN-001",
+            originalName: "First Card",
+            targetCardId: makeCustomCardId("OGN-001"),
+            targetName: "Custom Promo",
+          },
+        ],
+      ]);
+      const rows = formatPlayByPlayRows(sampleEvents, corrections);
+      // Filters table.layout while preserving card.* and table.reset.
+      expect(rows.map((r) => r.seq)).toEqual([2, 3, 4, 5, 6]);
+      expect(rows[0]).toMatchObject({
+        title: "Custom Promo",
+        badge: "Entered",
+        badgeState: "lock",
+        fixed: true,
+      });
+      expect(rows[0]!.subtitle).toContain("Seat A");
+      expect(rows[0]!.subtitle).toContain("from hand");
+      expect(rows[1]).toMatchObject({ badge: "Tapped", badgeState: "rot" });
+      expect(rows[2]).toMatchObject({ badge: "Re-linked", badgeState: "rot" });
+      expect(rows[2]!.subtitle).toContain("Seat A -> Seat B");
+      expect(rows[3]).toMatchObject({ badge: "Discard", badgeState: "hold" });
+      expect(rows[4]).toMatchObject({ title: "Board reset", badge: "Reset", badgeState: "hold" });
     });
   });
 });

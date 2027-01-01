@@ -909,6 +909,7 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(html).not.toContain("card.rotated");
     expect(html).toContain('href="/docs/commands/"');
     expect(html).toContain("@tabletopcv/core");
+    expect(html).toContain("v0.26.0");
     expect(html).toContain("v0.25.0");
     expect(html).not.toContain("v0.20.0");
     expect(html).toContain('href="/packs/#extension"');

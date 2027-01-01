@@ -1221,6 +1221,127 @@
   flex-direction: column;
 }
 
+.studio-tl-controls {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+}
+
+.studio-tl-mode-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--studio-seg-bg);
+}
+
+.studio-tl-mode-btn {
+  appearance: none;
+  border: 0;
+  border-radius: 7px;
+  min-height: 28px;
+  padding: 0 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: transparent;
+  color: var(--fg-2);
+  font-family: var(--body);
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+
+.studio-tl-mode-btn b {
+  font-family: var(--mono);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.studio-tl-mode-btn:hover {
+  color: var(--fg);
+}
+
+.studio-tl-mode-btn[aria-pressed="true"] {
+  background: var(--studio-seg-active);
+  color: var(--fg);
+  box-shadow: 0 1px 2px rgba(20, 18, 27, 0.14), 0 0 0 1px var(--border-subtle);
+}
+
+.studio-tl-mode-btn[aria-pressed="true"] b {
+  color: var(--link);
+}
+
+.studio-tl-mode-btn:focus-visible {
+  outline: 2px solid var(--focus-color);
+  outline-offset: 2px;
+}
+
+.studio-tl-layout-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.studio-tl-layout-label {
+  color: var(--fg-3);
+  font-family: var(--mono);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.studio-tl-select {
+  min-height: 30px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  font-size: 0.75rem;
+  max-width: 156px;
+}
+
+.studio-layout-suggest {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--studio-row-hover);
+  font-size: 0.75rem;
+  color: var(--fg-2);
+}
+
+.studio-layout-suggest-text {
+  font-weight: 500;
+}
+
+.studio-layout-suggest-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.studio-layout-suggest-actions .studio-link-btn {
+  font-size: 0.75rem;
+  padding: 0;
+}
+
 .studio-state-legend {
   margin: 0;
   padding: 8px 14px;
