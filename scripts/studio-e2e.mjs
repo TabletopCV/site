@@ -1323,6 +1323,47 @@ async function run() {
         document.getElementById("btn-build-pack").click();
       })()`);
       await waitFor(() => bEval(`!document.getElementById("build-receipt").hidden && !document.getElementById("opt-built-pack").hidden`), "build receipt shown", 5_000);
+      const shareCheck = await bEval(`(async () => {
+        const disclosure = document.getElementById("host-pack-disclosure");
+        const input = document.getElementById("pack-host-url");
+        const shareBox = document.getElementById("pack-host-share-box");
+        const shareUrl = document.getElementById("pack-host-share-url");
+        const copyBtn = document.getElementById("btn-copy-share-url");
+        const copied = [];
+        const origWrite = navigator.clipboard && navigator.clipboard.writeText
+          ? navigator.clipboard.writeText.bind(navigator.clipboard)
+          : null;
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: { writeText: async (text) => { copied.push(text); } },
+        });
+        try {
+          disclosure.open = true;
+          input.value = "https://you.github.io/my-game-pack/";
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          const validHidden = shareBox.hidden;
+          const validText = shareUrl.textContent || "";
+          copyBtn.click();
+          await new Promise((r) => setTimeout(r, 30));
+          input.value = "http://insecure.example/pack/";
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          const invalidHidden = shareBox.hidden;
+          const invalidText = shareUrl.textContent || "";
+          return { validHidden, validText, copied, invalidHidden, invalidText };
+        } finally {
+          if (origWrite) {
+            Object.defineProperty(navigator, "clipboard", {
+              configurable: true,
+              value: { writeText: origWrite },
+            });
+          }
+        }
+      })()`);
+      const expectedShare = `https://tabletop.cv/packs/?install=${encodeURIComponent("https://you.github.io/my-game-pack/tabletopcv-pack.json")}`;
+      assert(shareCheck.validHidden === false, "Share link box must unhide for valid HTTPS hosting URL");
+      assert(shareCheck.validText === expectedShare, `Expected share URL ${expectedShare}, got ${shareCheck.validText}`);
+      assert(shareCheck.copied.length === 1 && shareCheck.copied[0] === expectedShare, `Expected copy button to copy ${expectedShare}, got ${JSON.stringify(shareCheck.copied)}`);
+      assert(shareCheck.invalidHidden === true && shareCheck.invalidText === "", "Share link box must hide and clear for insecure hosting URL");
       const afterCrash = await bEval(`(() => {
         window.__crashWorkers[0].crash();
         return {

@@ -951,7 +951,8 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(packsHtml).toContain("Watch on YouTube &amp; Twitch.");
     expect(packsHtml).toContain("Watching a stream");
     expect(packsHtml).toContain("Bringing your own game");
-    expect(packsHtml).toContain("https://tabletop.cv/extension");
+    expect(packsHtml).toContain("https://tabletop.cv/packs/?install=");
+    expect(packsHtml).not.toContain("alongside <code>https://tabletop.cv/extension</code>");
     expect(packsHtml).toContain("https://chromewebstore.google.com/detail/tabletopcv/hhlmlndaafgjmhbppodgmhebpjbpofaf");
     expect(packsHtml).toContain("https://github.com/TabletopCV/tabletopcv/tree/main/extension");
     expect(packsHtml).not.toContain("pre-store");

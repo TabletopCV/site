@@ -1057,11 +1057,11 @@ function sendExtensionMessage(extId, payload, timeoutMs = 1500) {
 }
 
 export function pingExtension(extId) {
-  return sendExtensionMessage(extId, { type: "ping" });
+  return sendExtensionMessage(extId, { type: "ping" }, 1500);
 }
 
 export function sendInstallPackMessage(extId, url) {
-  return sendExtensionMessage(extId, { type: "install-pack", url });
+  return sendExtensionMessage(extId, { type: "install-pack", url }, 3500);
 }
 
 function renderCopiedStatusWithStoreLink(statusEl, message, includeStoreLink) {
@@ -1100,6 +1100,15 @@ function initPackDirectory() {
   };
 
   let syncHandoffState = null;
+  let extStateSeq = 0;
+  let userUpdatedStatus = false;
+  let handoffInstallInFlight = false;
+  let checkInFlight = false;
+
+  const applyExtensionState = (ready) => {
+    setDirectoryButtonLabels(ready);
+    syncHandoffState?.(ready);
+  };
 
   if (handoffSection instanceof HTMLElement && hasInstallParam) {
     const card = document.getElementById("pack-handoff-card");
@@ -1165,48 +1174,71 @@ function initPackDirectory() {
 
       installBtn?.addEventListener("click", () => {
         void (async () => {
-          const extId = resolveExtensionId();
-          if (extId) {
-            const res = await sendInstallPackMessage(extId, parsed.url);
-            if (res.ok) {
-              setDirectoryButtonLabels(true);
-              if (statusEl instanceof HTMLElement) {
-                statusEl.textContent =
-                  "Sent pack to TabletopCV. Confirm the origin prompt in the extension.";
-                statusEl.dataset.tone = "ready";
-                statusEl.hidden = false;
-              }
-              return;
-            }
-          }
-          setDirectoryButtonLabels(false);
-          syncHandoffState?.(false);
-          let copied = false;
+          if (handoffInstallInFlight) return;
+          handoffInstallInFlight = true;
+          userUpdatedStatus = true;
+          extStateSeq += 1;
+          if (installBtn instanceof HTMLButtonElement) installBtn.disabled = true;
           try {
-            await navigator.clipboard.writeText(parsed.url);
-            copied = true;
-          } catch {
-            copied = false;
-          }
-          if (statusEl instanceof HTMLElement) {
-            if (copied) {
-              renderCopiedStatusWithStoreLink(
-                statusEl,
-                "Extension did not respond. Copied pack URL. Open TabletopCV Pack Manager in Chrome and paste it.",
-                true,
-              );
-              statusEl.dataset.tone = "info";
-            } else {
-              statusEl.textContent = `Extension did not respond. Pack URL: ${parsed.url}`;
-              statusEl.dataset.tone = "warn";
+            const extId = resolveExtensionId();
+            if (extId) {
+              const res = await sendInstallPackMessage(extId, parsed.url);
+              if (res.ok) {
+                extStateSeq += 1;
+                applyExtensionState(true);
+                if (statusEl instanceof HTMLElement) {
+                  statusEl.textContent =
+                    "Sent pack to TabletopCV. Confirm the origin prompt in the extension.";
+                  statusEl.dataset.tone = "ready";
+                  statusEl.hidden = false;
+                }
+                return;
+              }
+              if (res.reason === "rejected") {
+                extStateSeq += 1;
+                applyExtensionState(true);
+                if (statusEl instanceof HTMLElement) {
+                  statusEl.textContent =
+                    "TabletopCV rejected this pack request. Check that the pack URL is valid and accessible over HTTPS, or paste it in Pack Manager.";
+                  statusEl.dataset.tone = "warn";
+                  statusEl.hidden = false;
+                }
+                return;
+              }
             }
-            statusEl.hidden = false;
+            extStateSeq += 1;
+            applyExtensionState(false);
+            let copied = false;
+            try {
+              await navigator.clipboard.writeText(parsed.url);
+              copied = true;
+            } catch {
+              copied = false;
+            }
+            if (statusEl instanceof HTMLElement) {
+              if (copied) {
+                renderCopiedStatusWithStoreLink(
+                  statusEl,
+                  "Extension did not respond. Copied pack URL. Open TabletopCV Pack Manager in Chrome and paste it.",
+                  true,
+                );
+                statusEl.dataset.tone = "info";
+              } else {
+                statusEl.textContent = `Extension did not respond. Pack URL: ${parsed.url}`;
+                statusEl.dataset.tone = "warn";
+              }
+              statusEl.hidden = false;
+            }
+          } finally {
+            handoffInstallInFlight = false;
+            if (installBtn instanceof HTMLButtonElement) installBtn.disabled = false;
           }
         })();
       });
 
       copyBtn?.addEventListener("click", () => {
         void (async () => {
+          userUpdatedStatus = true;
           let copied = false;
           try {
             await navigator.clipboard.writeText(parsed.url);
@@ -1230,27 +1262,35 @@ function initPackDirectory() {
 
       checkBtn?.addEventListener("click", () => {
         void (async () => {
+          if (checkInFlight) return;
+          checkInFlight = true;
+          userUpdatedStatus = true;
+          const seq = ++extStateSeq;
           if (checkBtn instanceof HTMLButtonElement) checkBtn.disabled = true;
           if (statusEl instanceof HTMLElement) {
             statusEl.textContent = "Checking for TabletopCV extension...";
             statusEl.dataset.tone = "info";
             statusEl.hidden = false;
           }
-          const ping = await pingExtension(resolveExtensionId());
-          setDirectoryButtonLabels(ping.ok);
-          syncHandoffState?.(ping.ok);
-          if (checkBtn instanceof HTMLButtonElement) checkBtn.disabled = false;
-          if (statusEl instanceof HTMLElement) {
-            if (ping.ok) {
-              statusEl.textContent =
-                "TabletopCV extension detected. Click Install in TabletopCV to continue.";
-              statusEl.dataset.tone = "ready";
-            } else {
-              statusEl.textContent =
-                "TabletopCV extension was not detected yet. Install it from the Chrome Web Store, then click Check again.";
-              statusEl.dataset.tone = "info";
+          try {
+            const ping = await pingExtension(resolveExtensionId());
+            if (seq !== extStateSeq) return;
+            applyExtensionState(ping.ok);
+            if (statusEl instanceof HTMLElement) {
+              if (ping.ok) {
+                statusEl.textContent =
+                  "TabletopCV extension detected. Click Install in TabletopCV to continue.";
+                statusEl.dataset.tone = "ready";
+              } else {
+                statusEl.textContent =
+                  "TabletopCV extension was not detected yet. Install it from the Chrome Web Store, then reload this page or click Check again.";
+                statusEl.dataset.tone = "info";
+              }
+              statusEl.hidden = false;
             }
-            statusEl.hidden = false;
+          } finally {
+            checkInFlight = false;
+            if (checkBtn instanceof HTMLButtonElement) checkBtn.disabled = false;
           }
         })();
       });
@@ -1261,59 +1301,83 @@ function initPackDirectory() {
     const key = btn.getAttribute("data-pack-key");
     if (!key || !Object.hasOwn(PACK_DIRECTORY, key)) continue;
     const entry = PACK_DIRECTORY[key];
+    let dirInstallInFlight = false;
 
     btn.addEventListener("click", () => {
       void (async () => {
-        const card = btn.closest(".pack-card");
-        const status = card?.querySelector(".pack-status");
-        const extId = resolveExtensionId();
-
-        if (extId) {
-          const res = await sendInstallPackMessage(extId, entry.url);
-          if (res.ok) {
-            setDirectoryButtonLabels(true);
-            syncHandoffState?.(true);
-            if (status instanceof HTMLElement) {
-              status.textContent = `Sent ${entry.name} to TabletopCV. Confirm the origin prompt in the extension.`;
-              status.dataset.tone = "ready";
-              status.hidden = false;
-            }
-            return;
-          }
-        }
-
-        let copied = false;
+        if (dirInstallInFlight) return;
+        dirInstallInFlight = true;
+        extStateSeq += 1;
+        if (btn instanceof HTMLButtonElement) btn.disabled = true;
         try {
-          await navigator.clipboard.writeText(entry.url);
-          copied = true;
-        } catch {
-          copied = false;
-        }
+          const card = btn.closest(".pack-card");
+          const status = card?.querySelector(".pack-status");
+          const extId = resolveExtensionId();
 
-        if (status instanceof HTMLElement) {
-          if (copied) {
-            renderCopiedStatusWithStoreLink(
-              status,
-              `Copied ${entry.name} pack URL. Open TabletopCV Pack Manager in Chrome and paste it.`,
-              true,
-            );
-            status.dataset.tone = "info";
-          } else {
-            status.textContent = `Pack URL: ${entry.url}`;
-            status.dataset.tone = "warn";
+          if (extId) {
+            const res = await sendInstallPackMessage(extId, entry.url);
+            if (res.ok) {
+              extStateSeq += 1;
+              applyExtensionState(true);
+              if (status instanceof HTMLElement) {
+                status.textContent = `Sent ${entry.name} to TabletopCV. Confirm the origin prompt in the extension.`;
+                status.dataset.tone = "ready";
+                status.hidden = false;
+              }
+              return;
+            }
+            if (res.reason === "rejected") {
+              extStateSeq += 1;
+              applyExtensionState(true);
+              if (status instanceof HTMLElement) {
+                status.textContent = `TabletopCV rejected the ${entry.name} pack request. Copy the URL or try again from Pack Manager.`;
+                status.dataset.tone = "warn";
+                status.hidden = false;
+              }
+              return;
+            }
           }
-          status.hidden = false;
+
+          extStateSeq += 1;
+          applyExtensionState(false);
+
+          let copied = false;
+          try {
+            await navigator.clipboard.writeText(entry.url);
+            copied = true;
+          } catch {
+            copied = false;
+          }
+
+          if (status instanceof HTMLElement) {
+            if (copied) {
+              renderCopiedStatusWithStoreLink(
+                status,
+                `Copied ${entry.name} pack URL. Open TabletopCV Pack Manager in Chrome and paste it.`,
+                true,
+              );
+              status.dataset.tone = "info";
+            } else {
+              status.textContent = `Pack URL: ${entry.url}`;
+              status.dataset.tone = "warn";
+            }
+            status.hidden = false;
+          }
+        } finally {
+          dirInstallInFlight = false;
+          if (btn instanceof HTMLButtonElement) btn.disabled = false;
         }
       })();
     });
   }
 
   const initialExtId = resolveExtensionId();
+  const initialSeq = ++extStateSeq;
   void (async () => {
     const ping = initialExtId ? await pingExtension(initialExtId) : { ok: false };
-    setDirectoryButtonLabels(ping.ok);
-    if (syncHandoffState) {
-      syncHandoffState(ping.ok);
+    if (initialSeq !== extStateSeq) return;
+    applyExtensionState(ping.ok);
+    if (syncHandoffState && !userUpdatedStatus) {
       const statusEl = document.getElementById("pack-handoff-status");
       if (statusEl instanceof HTMLElement) {
         statusEl.hidden = true;
