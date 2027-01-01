@@ -61,6 +61,35 @@
   </header>
 
   <main id="main">
+    <section class="pack-handoff-wrap" id="pack-handoff" aria-labelledby="pack-handoff-title" hidden>
+      <div class="wrap">
+        <div class="pack-handoff-card" id="pack-handoff-card" data-state="valid">
+          <div class="pack-handoff-head">
+            <span class="pack-badge" id="pack-handoff-badge">Shared pack</span>
+            <h2 id="pack-handoff-title">Install community pack</h2>
+          </div>
+          <p class="pack-handoff-desc" id="pack-handoff-desc"></p>
+          <dl class="pack-handoff-meta" id="pack-handoff-meta" hidden>
+            <div>
+              <dt>Source origin</dt>
+              <dd id="pack-handoff-origin"></dd>
+            </div>
+            <div>
+              <dt>Manifest URL</dt>
+              <dd><code id="pack-handoff-url"></code></dd>
+            </div>
+          </dl>
+          <div class="pack-actions" id="pack-handoff-actions">
+            <button type="button" class="btn primary" id="pack-handoff-install-btn" hidden>Install in TabletopCV</button>
+            <a class="btn primary" id="pack-handoff-store-link" href="https://chromewebstore.google.com/detail/tabletopcv/hhlmlndaafgjmhbppodgmhebpjbpofaf" target="_blank" rel="noopener noreferrer" hidden>Get Chrome Extension</a>
+            <button type="button" class="btn" id="pack-handoff-copy-btn" hidden>Copy pack URL</button>
+            <button type="button" class="btn" id="pack-handoff-check-btn" hidden>Check again</button>
+          </div>
+          <p class="pack-status" id="pack-handoff-status" role="status" aria-live="polite" hidden></p>
+        </div>
+      </div>
+    </section>
+
     <section class="hero packs-hero" aria-labelledby="packs-title">
       <div class="wrap">
         <h1 id="packs-title">Game <span class="lockon">packs.<b aria-hidden="true"><i></i><i></i><i></i><i></i></b></span></h1>

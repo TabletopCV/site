@@ -836,8 +836,22 @@ function initWalkthroughVideos() {
 }
 
 // Centralized Community Packs directory (pinned to immutable Hugging Face commit SHAs).
-const TABLETOPCV_EXTENSION_ID = "";
+const TABLETOPCV_EXTENSION_ID = "hhlmlndaafgjmhbppodgmhebpjbpofaf";
+const CHROME_WEB_STORE_URL = `https://chromewebstore.google.com/detail/tabletopcv/${TABLETOPCV_EXTENSION_ID}`;
 const EXT_ID_RE = /^[a-p]{32}$/;
+const MAX_PACK_URL_LENGTH = 2048;
+const PACK_CONTROL_OR_BIDI_RE = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/;
+const PACK_HTML_ANGLE_RE = /[<>]/;
+const PACK_DANGEROUS_SCHEME_RE = /^\s*(?:javascript|vbscript|data)\s*:/i;
+const PACK_INT_LABEL_RE = /^(?:0[xX][0-9a-fA-F]+|0[0-7]*|[0-9]+)$/;
+const PACK_BLOCKED_HOST_SUFFIXES = [
+  ".localhost",
+  ".local",
+  ".localdomain",
+  ".internal",
+  ".home.arpa",
+  ".lan",
+];
 const HF_PACKS_BASE = "https://huggingface.co/ryangdev/tabletopcv-demo-v024/resolve/6559a54e1a5aae57440b60dd542c310d7ff75661";
 
 const PACK_DIRECTORY = {
@@ -891,49 +905,357 @@ const PACK_DIRECTORY = {
   },
 };
 
-function resolveExtensionId() {
-  if (EXT_ID_RE.test(TABLETOPCV_EXTENSION_ID)) return TABLETOPCV_EXTENSION_ID;
+export function resolveExtensionId(loc) {
+  const defaultId = EXT_ID_RE.test(TABLETOPCV_EXTENSION_ID) ? TABLETOPCV_EXTENSION_ID : "";
   // Local unpacked QA override only: in-memory, never persisted, localhost/127.0.0.1 only.
   try {
-    const host = window.location.hostname;
-    if (host !== "localhost" && host !== "127.0.0.1") return "";
-    const params = new URLSearchParams(window.location.search);
+    const target = loc ?? (typeof window !== "undefined" ? window.location : null);
+    if (!target) return defaultId;
+    const host = target.hostname;
+    if (host !== "localhost" && host !== "127.0.0.1") return defaultId;
+    const params = new URLSearchParams(target.search ?? "");
     const paramId = params.get("extId")?.trim() ?? "";
-    return EXT_ID_RE.test(paramId) ? paramId : "";
+    return EXT_ID_RE.test(paramId) ? paramId : defaultId;
   } catch {
-    return "";
+    return defaultId;
   }
 }
 
-function sendInstallPackMessage(extId, url) {
+function isNumericIpv4Host(host) {
+  const parts = host.split(".");
+  if (parts.length < 1 || parts.length > 4) return false;
+  return parts.every((part) => PACK_INT_LABEL_RE.test(part));
+}
+
+function rawPackUrlHasPathTraversal(url) {
+  const schemeEnd = url.indexOf("://");
+  if (schemeEnd < 0) return false;
+  const afterScheme = url.slice(schemeEnd + 3);
+  const slash = afterScheme.indexOf("/");
+  if (slash < 0) return false;
+  let rawPath = afterScheme.slice(slash);
+  for (const sep of ["?", "#"]) {
+    const cut = rawPath.indexOf(sep);
+    if (cut >= 0) rawPath = rawPath.slice(0, cut);
+  }
+  if (rawPath.includes("\\") || rawPath.toLowerCase().includes("%5c")) return true;
+  for (const seg of rawPath.split("/")) {
+    if (!seg) continue;
+    const decodedDots = seg.replace(/%2e/gi, ".");
+    if (decodedDots === "." || decodedDots === ".." || seg.toLowerCase().includes("%2f")) return true;
+  }
+  return false;
+}
+
+/** Validate a shared `?install=` pack manifest URL against Pack v1 HTTPS safety rules. */
+export function validateInstallPackUrl(rawUrl) {
+  if (typeof rawUrl !== "string") {
+    return { ok: false, reason: "Missing pack URL." };
+  }
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return { ok: false, reason: "Pack URL is empty." };
+  }
+  if (trimmed.length > MAX_PACK_URL_LENGTH) {
+    return { ok: false, reason: `Pack URL exceeds ${MAX_PACK_URL_LENGTH} characters.` };
+  }
+  if (PACK_CONTROL_OR_BIDI_RE.test(trimmed) || PACK_HTML_ANGLE_RE.test(trimmed)) {
+    return { ok: false, reason: "Pack URL contains forbidden characters." };
+  }
+  if (PACK_DANGEROUS_SCHEME_RE.test(trimmed)) {
+    return { ok: false, reason: "Only https:// pack URLs are accepted." };
+  }
+  if (trimmed.includes("\\")) {
+    return { ok: false, reason: "Pack URL contains backslashes." };
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, reason: "Pack URL is malformed." };
+  }
+  if (parsed.protocol !== "https:") {
+    return { ok: false, reason: "Only https:// pack URLs are accepted." };
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    return { ok: false, reason: "Pack URL must not include credentials." };
+  }
+  const schemeEnd = trimmed.indexOf("://");
+  if (schemeEnd >= 0) {
+    const afterScheme = trimmed.slice(schemeEnd + 3);
+    const rawAuthority = afterScheme.split(/[/?#]/, 1)[0] ?? "";
+    if (rawAuthority.includes("@")) {
+      return { ok: false, reason: "Pack URL must not include credentials." };
+    }
+  }
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  if (!host || host.includes("%")) {
+    return { ok: false, reason: "Pack URL must include a valid public hostname." };
+  }
+  if (host.startsWith("[") || host.includes(":") || isNumericIpv4Host(host)) {
+    return { ok: false, reason: "IP address hosts are not accepted for shared pack links." };
+  }
+  if (
+    host === "localhost" ||
+    !host.includes(".") ||
+    PACK_BLOCKED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))
+  ) {
+    return { ok: false, reason: "Local or private hostnames are not accepted for shared pack links." };
+  }
+  if (rawPackUrlHasPathTraversal(trimmed)) {
+    return { ok: false, reason: "Pack URL path cannot contain traversal segments." };
+  }
+  const lowerPath = parsed.pathname.toLowerCase();
+  const lastSeg = parsed.pathname.split("/").pop() ?? "";
+  if (lowerPath.endsWith(".onnx") || !lowerPath.endsWith(".json") || lastSeg.length <= 5) {
+    return { ok: false, reason: "Pack URL must point to a .json manifest file." };
+  }
+  parsed.hash = "";
+  if (parsed.href.length > MAX_PACK_URL_LENGTH) {
+    return { ok: false, reason: `Pack URL exceeds ${MAX_PACK_URL_LENGTH} characters.` };
+  }
+  return {
+    ok: true,
+    url: parsed.href,
+    origin: parsed.origin.toLowerCase(),
+    host,
+  };
+}
+
+function sendExtensionMessage(extId, payload, timeoutMs = 1500) {
   return new Promise((resolve) => {
     const runtime = globalThis.chrome?.runtime;
     if (!extId || !runtime || typeof runtime.sendMessage !== "function") {
       resolve({ ok: false, reason: "missing" });
       return;
     }
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish({ ok: false, reason: "timeout" }), timeoutMs);
     try {
-      runtime.sendMessage(extId, { type: "install-pack", url }, (response) => {
+      runtime.sendMessage(extId, payload, (response) => {
         const lastError = runtime.lastError;
         if (lastError) {
-          resolve({ ok: false, reason: lastError.message || "unavailable" });
+          finish({ ok: false, reason: lastError.message || "unavailable" });
           return;
         }
         if (response?.ok === true) {
-          resolve({ ok: true, response });
+          finish({ ok: true, response });
           return;
         }
-        resolve({ ok: false, reason: "rejected" });
+        finish({ ok: false, reason: "rejected" });
       });
     } catch {
-      resolve({ ok: false, reason: "exception" });
+      finish({ ok: false, reason: "exception" });
     }
   });
 }
 
+export function pingExtension(extId) {
+  return sendExtensionMessage(extId, { type: "ping" });
+}
+
+export function sendInstallPackMessage(extId, url) {
+  return sendExtensionMessage(extId, { type: "install-pack", url });
+}
+
+function renderCopiedStatusWithStoreLink(statusEl, message, includeStoreLink) {
+  statusEl.replaceChildren();
+  statusEl.append(document.createTextNode(message));
+  if (includeStoreLink) {
+    statusEl.append(document.createTextNode(" "));
+    const link = document.createElement("a");
+    link.href = CHROME_WEB_STORE_URL;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = "Get Chrome Extension";
+    statusEl.append(link);
+    statusEl.append(document.createTextNode("."));
+  }
+}
+
 function initPackDirectory() {
-  const buttons = document.querySelectorAll(".pack-install-btn[data-pack-key]");
-  if (buttons.length === 0) return;
+  const buttons = Array.from(document.querySelectorAll(".pack-install-btn[data-pack-key]"));
+  const handoffSection = document.getElementById("pack-handoff");
+  const hasInstallParam = (() => {
+    try {
+      return new URLSearchParams(window.location.search).has("install");
+    } catch {
+      return false;
+    }
+  })();
+
+  if (buttons.length === 0 && !hasInstallParam) return;
+
+  const setDirectoryButtonLabels = (ready) => {
+    const label = ready ? "Install in Chrome" : "Copy pack URL";
+    for (const btn of buttons) {
+      btn.textContent = label;
+    }
+  };
+
+  let syncHandoffState = null;
+
+  if (handoffSection instanceof HTMLElement && hasInstallParam) {
+    const card = document.getElementById("pack-handoff-card");
+    const badge = document.getElementById("pack-handoff-badge");
+    const title = document.getElementById("pack-handoff-title");
+    const desc = document.getElementById("pack-handoff-desc");
+    const meta = document.getElementById("pack-handoff-meta");
+    const originEl = document.getElementById("pack-handoff-origin");
+    const urlEl = document.getElementById("pack-handoff-url");
+    const installBtn = document.getElementById("pack-handoff-install-btn");
+    const storeLink = document.getElementById("pack-handoff-store-link");
+    const copyBtn = document.getElementById("pack-handoff-copy-btn");
+    const checkBtn = document.getElementById("pack-handoff-check-btn");
+    const statusEl = document.getElementById("pack-handoff-status");
+
+    const rawInstall = new URLSearchParams(window.location.search).get("install");
+    const parsed = validateInstallPackUrl(rawInstall);
+    handoffSection.hidden = false;
+
+    if (!parsed.ok) {
+      if (card) card.dataset.state = "invalid";
+      if (badge) {
+        badge.textContent = "Invalid link";
+        badge.dataset.tone = "invalid";
+      }
+      if (title) title.textContent = "Pack link not accepted";
+      if (desc) {
+        desc.textContent =
+          "Only public https://.../*.json pack manifest URLs are accepted here (no http:, javascript:, data:, local hosts, or embedded credentials).";
+      }
+      if (meta) meta.hidden = true;
+      if (installBtn) installBtn.hidden = true;
+      if (storeLink) storeLink.hidden = true;
+      if (copyBtn) copyBtn.hidden = true;
+      if (checkBtn) checkBtn.hidden = true;
+      if (statusEl) statusEl.hidden = true;
+    } else {
+      if (card) card.dataset.state = "valid";
+      if (badge) {
+        badge.textContent = "Community pack";
+        badge.dataset.tone = "valid";
+      }
+      if (title) title.textContent = "Ready to install pack";
+      if (desc) {
+        desc.textContent =
+          "Review the source origin below before approving it in TabletopCV Pack Manager. This page never installs packs without your click.";
+      }
+      if (meta) meta.hidden = false;
+      if (originEl) originEl.textContent = parsed.origin;
+      if (urlEl) urlEl.textContent = parsed.url;
+      if (copyBtn) copyBtn.hidden = false;
+      if (statusEl) {
+        statusEl.textContent = "Checking for TabletopCV extension...";
+        statusEl.dataset.tone = "info";
+        statusEl.hidden = false;
+      }
+
+      syncHandoffState = (ready) => {
+        if (installBtn) installBtn.hidden = !ready;
+        if (storeLink) storeLink.hidden = ready;
+        if (checkBtn) checkBtn.hidden = ready;
+      };
+
+      installBtn?.addEventListener("click", () => {
+        void (async () => {
+          const extId = resolveExtensionId();
+          if (extId) {
+            const res = await sendInstallPackMessage(extId, parsed.url);
+            if (res.ok) {
+              setDirectoryButtonLabels(true);
+              if (statusEl instanceof HTMLElement) {
+                statusEl.textContent =
+                  "Sent pack to TabletopCV. Confirm the origin prompt in the extension.";
+                statusEl.dataset.tone = "ready";
+                statusEl.hidden = false;
+              }
+              return;
+            }
+          }
+          setDirectoryButtonLabels(false);
+          syncHandoffState?.(false);
+          let copied = false;
+          try {
+            await navigator.clipboard.writeText(parsed.url);
+            copied = true;
+          } catch {
+            copied = false;
+          }
+          if (statusEl instanceof HTMLElement) {
+            if (copied) {
+              renderCopiedStatusWithStoreLink(
+                statusEl,
+                "Extension did not respond. Copied pack URL. Open TabletopCV Pack Manager in Chrome and paste it.",
+                true,
+              );
+              statusEl.dataset.tone = "info";
+            } else {
+              statusEl.textContent = `Extension did not respond. Pack URL: ${parsed.url}`;
+              statusEl.dataset.tone = "warn";
+            }
+            statusEl.hidden = false;
+          }
+        })();
+      });
+
+      copyBtn?.addEventListener("click", () => {
+        void (async () => {
+          let copied = false;
+          try {
+            await navigator.clipboard.writeText(parsed.url);
+            copied = true;
+          } catch {
+            copied = false;
+          }
+          if (statusEl instanceof HTMLElement) {
+            if (copied) {
+              statusEl.textContent =
+                "Copied pack URL. Open TabletopCV Pack Manager in Chrome and paste it.";
+              statusEl.dataset.tone = "info";
+            } else {
+              statusEl.textContent = "Could not copy automatically. Select the Manifest URL above.";
+              statusEl.dataset.tone = "warn";
+            }
+            statusEl.hidden = false;
+          }
+        })();
+      });
+
+      checkBtn?.addEventListener("click", () => {
+        void (async () => {
+          if (checkBtn instanceof HTMLButtonElement) checkBtn.disabled = true;
+          if (statusEl instanceof HTMLElement) {
+            statusEl.textContent = "Checking for TabletopCV extension...";
+            statusEl.dataset.tone = "info";
+            statusEl.hidden = false;
+          }
+          const ping = await pingExtension(resolveExtensionId());
+          setDirectoryButtonLabels(ping.ok);
+          syncHandoffState?.(ping.ok);
+          if (checkBtn instanceof HTMLButtonElement) checkBtn.disabled = false;
+          if (statusEl instanceof HTMLElement) {
+            if (ping.ok) {
+              statusEl.textContent =
+                "TabletopCV extension detected. Click Install in TabletopCV to continue.";
+              statusEl.dataset.tone = "ready";
+            } else {
+              statusEl.textContent =
+                "TabletopCV extension was not detected yet. Install it from the Chrome Web Store, then click Check again.";
+              statusEl.dataset.tone = "info";
+            }
+            statusEl.hidden = false;
+          }
+        })();
+      });
+    }
+  }
 
   for (const btn of buttons) {
     const key = btn.getAttribute("data-pack-key");
@@ -942,46 +1264,71 @@ function initPackDirectory() {
 
     btn.addEventListener("click", () => {
       void (async () => {
-      const card = btn.closest(".pack-card");
-      const status = card?.querySelector(".pack-status");
-      const extId = resolveExtensionId();
+        const card = btn.closest(".pack-card");
+        const status = card?.querySelector(".pack-status");
+        const extId = resolveExtensionId();
 
-      if (extId) {
-        const res = await sendInstallPackMessage(extId, entry.url);
-        if (res.ok) {
-          if (status instanceof HTMLElement) {
-            status.textContent = `Sent ${entry.name} to TabletopCV. Confirm the origin prompt in the extension.`;
-            status.dataset.tone = "ready";
-            status.hidden = false;
+        if (extId) {
+          const res = await sendInstallPackMessage(extId, entry.url);
+          if (res.ok) {
+            setDirectoryButtonLabels(true);
+            syncHandoffState?.(true);
+            if (status instanceof HTMLElement) {
+              status.textContent = `Sent ${entry.name} to TabletopCV. Confirm the origin prompt in the extension.`;
+              status.dataset.tone = "ready";
+              status.hidden = false;
+            }
+            return;
           }
-          return;
         }
-      }
 
-      let copied = false;
-      try {
-        await navigator.clipboard.writeText(entry.url);
-        copied = true;
-      } catch {
-        copied = false;
-      }
+        let copied = false;
+        try {
+          await navigator.clipboard.writeText(entry.url);
+          copied = true;
+        } catch {
+          copied = false;
+        }
 
-      if (status instanceof HTMLElement) {
-        status.textContent = copied
-          ? `Copied ${entry.name} pack URL. Open Pack Manager in Chrome and paste it, or pass it to tabletopcv serve.`
-          : `Pack URL: ${entry.url}`;
-        status.dataset.tone = copied ? "info" : "warn";
-        status.hidden = false;
-      }
+        if (status instanceof HTMLElement) {
+          if (copied) {
+            renderCopiedStatusWithStoreLink(
+              status,
+              `Copied ${entry.name} pack URL. Open TabletopCV Pack Manager in Chrome and paste it.`,
+              true,
+            );
+            status.dataset.tone = "info";
+          } else {
+            status.textContent = `Pack URL: ${entry.url}`;
+            status.dataset.tone = "warn";
+          }
+          status.hidden = false;
+        }
       })();
     });
   }
+
+  const initialExtId = resolveExtensionId();
+  void (async () => {
+    const ping = initialExtId ? await pingExtension(initialExtId) : { ok: false };
+    setDirectoryButtonLabels(ping.ok);
+    if (syncHandoffState) {
+      syncHandoffState(ping.ok);
+      const statusEl = document.getElementById("pack-handoff-status");
+      if (statusEl instanceof HTMLElement) {
+        statusEl.hidden = true;
+        statusEl.textContent = "";
+      }
+    }
+  })();
 }
 
-initThemeToggle();
-initCommunityShowcase();
-initPackDirectory();
-void initHeroStage();
-initPathTabs();
-initCopyButtons();
-initWalkthroughVideos();
+if (typeof window !== "undefined" && typeof document !== "undefined") {
+  initThemeToggle();
+  initCommunityShowcase();
+  initPackDirectory();
+  void initHeroStage();
+  initPathTabs();
+  initCopyButtons();
+  initWalkthroughVideos();
+}

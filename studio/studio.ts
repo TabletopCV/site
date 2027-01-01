@@ -38,6 +38,7 @@ import {
   safeHttpsUrl,
   safeMediaUrl,
   type SampleReplayData,
+  shareLinkForHostedBaseUrl,
   slugifyPackId,
   STILL_ANALYSIS_WIDTH,
 } from "./studio-helpers.js";
@@ -308,6 +309,9 @@ const packHostArtTemplate = byId<HTMLInputElement>("pack-host-art-template");
 const packHostArtAttribution = byId<HTMLInputElement>("pack-host-art-attribution");
 const packHostError = byId<HTMLParagraphElement>("pack-host-error");
 const btnDownloadHostedZip = byId<HTMLButtonElement>("btn-download-hosted-zip");
+const packHostShareBox = byId<HTMLDivElement>("pack-host-share-box");
+const packHostShareUrl = byId<HTMLElement>("pack-host-share-url");
+const btnCopyShareUrl = byId<HTMLButtonElement>("btn-copy-share-url");
 const packHostResult = byId<HTMLDivElement>("pack-host-result");
 const packHostManifestUrl = byId<HTMLElement>("pack-host-manifest-url");
 const btnCopyHostedUrl = byId<HTMLButtonElement>("btn-copy-hosted-url");
@@ -3812,6 +3816,21 @@ function cancelPendingHostedExport(): void {
   btnDownloadHostedZip.disabled = false;
 }
 
+function updateHostedShareLinkPreview(rawBaseUrl: string): void {
+  const res = shareLinkForHostedBaseUrl(rawBaseUrl);
+  if (res.ok) {
+    packHostShareUrl.textContent = res.shareUrl;
+    packHostShareBox.hidden = false;
+  } else {
+    packHostShareUrl.textContent = "";
+    packHostShareBox.hidden = true;
+    delete btnCopyShareUrl.dataset.copied;
+    delete btnCopyShareUrl.dataset.failed;
+    const shareTip = btnCopyShareUrl.parentElement?.querySelector(".copy-tip");
+    if (shareTip) shareTip.textContent = "";
+  }
+}
+
 function resetHostedPackUi(closeDisclosure: boolean, clearUrl = false): void {
   cancelPendingHostedExport();
   setHostUrlError(null);
@@ -3820,6 +3839,7 @@ function resetHostedPackUi(closeDisclosure: boolean, clearUrl = false): void {
     packHostArtTemplate.value = "";
     packHostArtAttribution.value = "";
   }
+  updateHostedShareLinkPreview(clearUrl ? "" : packHostUrl.value);
   packHostResult.hidden = true;
   packHostManifestUrl.textContent = "";
   delete btnCopyHostedUrl.dataset.copied;
@@ -3846,6 +3866,7 @@ packHostUrl.addEventListener("blur", () => {
 
 packHostUrl.addEventListener("input", () => {
   cancelPendingHostedExport();
+  updateHostedShareLinkPreview(packHostUrl.value);
   if (!packHostResult.hidden) {
     packHostResult.hidden = true;
     packHostManifestUrl.textContent = "";
@@ -3900,6 +3921,7 @@ btnDownloadHostedZip.addEventListener("click", () => {
         new Blob([copy], { type: "application/zip" }),
         `${reply.packId || "tabletopcv"}-hosted-pack.zip`,
       );
+      updateHostedShareLinkPreview(reply.manifestUrl);
       packHostManifestUrl.textContent = reply.manifestUrl;
       packHostResult.hidden = false;
       announce("Hosted pack downloaded. Upload the 3 files, then share the pack URL.");
