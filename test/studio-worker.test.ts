@@ -1245,6 +1245,20 @@ describe("studio-worker", () => {
     const staleLayout = await w.waitFor((m) => "requestId" in m && m.requestId === 5);
     expect(staleLayout.type).toBe("stale");
 
+    // Valid setTableLayout right after resetScanner must see activeTableState === null (no dead-session events).
+    w.send({
+      type: "setTableLayout",
+      requestId: 55,
+      sessionToken: 2,
+      layout: "2p_tb",
+    });
+    const postResetLayout = await w.waitFor((m) => "requestId" in m && m.requestId === 55);
+    expect(postResetLayout.type).toBe("tableLayoutResult");
+    if (postResetLayout.type === "tableLayoutResult") {
+      expect(postResetLayout.tableSessionId).toBeNull();
+      expect(postResetLayout.newTableEvents).toEqual([]);
+    }
+
     w.send({
       type: "pushFrame",
       requestId: 6,

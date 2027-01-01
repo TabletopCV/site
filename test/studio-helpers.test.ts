@@ -1818,9 +1818,10 @@ describe("studio-helpers", () => {
       const capped = appendBoundedTableEvents(
         base,
         [mkEv(5, "card.turned", { cardId: "C2", name: "Two" }), mkEv(6, "card.left", { cardId: "C2", name: "Two" })],
-        4,
+        3,
       );
-      expect(capped.map((e) => e.seq)).toEqual([3, 4, 5, 6]);
+      // seq 3 (2p_lr) is evicted past tail [5, 6] and must be re-prepended instead of seq 1 (unset).
+      expect(capped.map((e) => e.seq)).toEqual([3, 5, 6]);
       expect(capped[0]!.payload).toEqual({ layout: { layout: "2p_lr" } });
       expect(capped.filter((e) => e.kind === "table.layout")).toHaveLength(1);
 
