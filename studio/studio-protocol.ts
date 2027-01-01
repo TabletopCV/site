@@ -8,6 +8,9 @@ import type {
   PackCardFormat,
   Quad,
 } from "@tabletopcv/core";
+import type { LayoutSuggestion, TableEventV2 } from "@tabletopcv/core/experimental";
+
+export type StudioTableLayout = "unset" | "2p_lr" | "2p_tb" | "2p_lr_upright" | "solo";
 
 export type RemoteGameKey =
   | "riftbound"
@@ -81,6 +84,7 @@ export type MainToWorkerMessage =
       readonly manifestRaw: Record<string, unknown>;
       readonly catBytes: ArrayBuffer;
       readonly bankBytes: ArrayBuffer;
+      readonly spatialBytes?: ArrayBuffer;
       readonly boostLines: readonly string[];
     }
   | {
@@ -88,6 +92,12 @@ export type MainToWorkerMessage =
       readonly requestId: number;
       readonly sessionToken: number;
       readonly boostLines: readonly string[];
+    }
+  | {
+      readonly type: "setTableLayout";
+      readonly requestId: number;
+      readonly sessionToken: number;
+      readonly layout: StudioTableLayout;
     }
   | {
       readonly type: "analyzeImage";
@@ -109,6 +119,7 @@ export type MainToWorkerMessage =
       readonly rgba: ArrayBuffer;
       readonly tSec: number;
       readonly boostLines: readonly string[];
+      readonly tableLayout?: StudioTableLayout;
     }
   | {
       readonly type: "resetScanner";
@@ -174,6 +185,15 @@ export type WorkerToMainMessage =
       readonly boost: BoostSummary;
     }
   | {
+      readonly type: "tableLayoutResult";
+      readonly requestId: number;
+      readonly sessionToken: number;
+      readonly layout: StudioTableLayout;
+      readonly tableSessionId: string | null;
+      readonly newTableEvents: readonly TableEventV2[];
+      readonly layoutSuggestion: LayoutSuggestion | null;
+    }
+  | {
       readonly type: "packRegistered";
       readonly requestId: number;
       readonly sessionToken: number;
@@ -208,6 +228,10 @@ export type WorkerToMainMessage =
       readonly appearances: readonly CardAppearance[];
       readonly analyzeMs: number | null;
       readonly boost: BoostSummary;
+      readonly tableSessionId: string;
+      readonly tableLayout: StudioTableLayout;
+      readonly newTableEvents: readonly TableEventV2[];
+      readonly layoutSuggestion: LayoutSuggestion | null;
     }
   | {
       readonly type: "stale";
@@ -246,6 +270,8 @@ export type WorkerToMainMessage =
       readonly displayName: string;
       readonly cardCount: number;
       readonly bankSize: number;
+      readonly spatialSize: number | null;
+      readonly fileCount: 3 | 4;
       readonly sha256: string;
       readonly metadata: EngineMetadata;
       readonly zipBytes: ArrayBuffer;
@@ -266,6 +292,7 @@ export type WorkerToMainMessage =
       readonly requestId: number;
       readonly packId: string;
       readonly manifestUrl: string;
+      readonly fileCount: 3 | 4;
       readonly zipBytes: ArrayBuffer;
     }
   | {

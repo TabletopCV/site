@@ -159,7 +159,7 @@
               <div id="stage-empty-pack" class="studio-stage-overlay" hidden>
                 <div class="studio-overlay-inner">
                   <h2>Drop your pack folder</h2>
-                  <p>The folder you built or downloaded. It holds <code>tabletopcv-pack.json</code>, <code>catalog.json</code>, and <code>bank.bin</code>.</p>
+                  <p>The folder you built or downloaded. It holds <code>tabletopcv-pack.json</code>, <code>catalog.json</code>, <code>bank.bin</code>, and optional <code>spatial.bin</code>.</p>
                   <div class="studio-overlay-actions">
                     <label class="btn primary" for="local-pack-input">Choose pack folder</label>
                     <button type="button" class="btn" id="btn-build-from-pack">Build a pack</button>
@@ -307,8 +307,33 @@
 
               <!-- Tab Panel 1: Timeline -->
               <div class="studio-rpanel" id="panel-timeline" role="tabpanel" aria-labelledby="tab-timeline">
+                <div class="studio-tl-controls" id="timeline-controls" hidden>
+                  <div class="studio-tl-mode-seg" role="group" aria-label="Timeline view mode">
+                    <button type="button" class="studio-tl-mode-btn" id="btn-timeline-appearances" aria-pressed="true">Appearances</button>
+                    <button type="button" class="studio-tl-mode-btn" id="btn-timeline-playbyplay" aria-pressed="false">Play-by-play <b id="playbyplay-count">0</b></button>
+                  </div>
+                  <div class="studio-tl-layout-field">
+                    <label class="studio-tl-layout-label" for="table-layout-select">Seats</label>
+                    <select id="table-layout-select" class="studio-select studio-tl-select" aria-label="Table seat layout">
+                      <option value="unset">No seats</option>
+                      <option value="2p_lr">2p Left / Right</option>
+                      <option value="2p_tb">2p Top / Bottom</option>
+                      <option value="2p_lr_upright">2p Left / Right (upright)</option>
+                      <option value="solo">Solo</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="studio-layout-suggest" id="layout-suggestion-bar" hidden>
+                  <span class="studio-layout-suggest-text" id="layout-suggestion-text"></span>
+                  <div class="studio-layout-suggest-actions">
+                    <button type="button" class="studio-link-btn" id="btn-apply-layout-suggestion">Apply</button>
+                    <button type="button" class="studio-link-btn" id="btn-dismiss-layout-suggestion">Dismiss</button>
+                  </div>
+                </div>
                 <p class="studio-list-empty" id="timeline-empty">Play your clip or webcam to log card appearances. Click any timestamp to jump right to it.</p>
                 <ol class="studio-row-list" id="timeline-list" role="list" hidden></ol>
+                <p class="studio-list-empty" id="playbyplay-empty" hidden>Play your clip or webcam to log card enters, moves, taps, and discards. Choose a seat layout to track seats and taps.</p>
+                <ol class="studio-row-list" id="playbyplay-list" role="list" hidden></ol>
               </div>
 
               <!-- Tab Panel 2: Decklist + Inline Decklist Boost -->
@@ -351,6 +376,7 @@
                 <div class="studio-export-links">
                   <button type="button" class="studio-link-btn" id="btn-export-csv" disabled>Download decklist CSV</button>
                   <button type="button" class="studio-link-btn" id="btn-export-json" disabled>Download replay JSON</button>
+                  <button type="button" class="studio-link-btn" id="btn-export-jsonl" disabled hidden>Download events JSONL</button>
                   <button type="button" class="studio-link-btn" id="btn-import-fixes">Import fixes</button>
                   <input id="fixes-json-input" class="visually-hidden" type="file" accept=".json,application/json">
                 </div>
@@ -481,6 +507,7 @@
                   <div><dt>Pack ID</dt><dd id="receipt-pack-id">-</dd></div>
                   <div><dt>Cards</dt><dd id="receipt-card-count">0</dd></div>
                   <div><dt>Pack size</dt><dd id="receipt-bank-size">0 KB</dd></div>
+                  <div id="receipt-spatial-row" hidden><dt>Spatial index</dt><dd id="receipt-spatial-size">-</dd></div>
                   <div><dt>SHA-256</dt><dd id="receipt-sha">-</dd></div>
                 </dl>
                 <div class="studio-receipt-actions">
@@ -553,7 +580,7 @@
                         <p class="studio-host-hint" id="pack-host-cmd-hint" hidden></p>
                       </div>
                       <ol class="studio-host-steps">
-                        <li>Unzip the download and upload <code>tabletopcv-pack.json</code>, <code>catalog.json</code>, and <code>bank.bin</code> together into that public HTTPS folder (GitHub Pages or Hugging Face Datasets).</li>
+                        <li id="pack-host-step-upload">Unzip the download and upload <code>tabletopcv-pack.json</code>, <code>catalog.json</code>, and <code>bank.bin</code> together into that public HTTPS folder (GitHub Pages or Hugging Face Datasets).</li>
                         <li>Once uploaded, load this URL in Chrome Pack Manager and test a known card.</li>
                         <li>Share the <code>https://tabletop.cv/packs/?install=...</code> viewer install link above so viewers can add it in one click (or grab the Chrome extension first).</li>
                       </ol>
@@ -579,7 +606,7 @@
       <nav class="footer-map" aria-label="Footer">
         <p><b>Use it</b><a href="/studio/" aria-current="page">Studio</a><a href="/packs/">Game packs</a><a href="/packs/#extension">Chrome extension</a></p>
         <p><b>Run it</b><a href="/docs/bridge/">OBS bridge</a><a href="/docs/serve/">Local API</a><a href="/docs/">Browser SDK</a><a href="/inspect/">Vision debugger</a></p>
-        <p><b>Project</b><a href="/docs/">Docs</a><a href="https://github.com/TabletopCV/tabletopcv" target="_blank" rel="noopener noreferrer">GitHub</a><a href="https://discord.gg/dsmmyU6RTG" target="_blank" rel="noopener noreferrer">Discord</a><a href="https://pypi.org/project/tabletopcv/" target="_blank" rel="noopener noreferrer">PyPI (v0.25.0)</a><a href="https://www.npmjs.com/package/@tabletopcv/core" target="_blank" rel="noopener noreferrer">npm (@tabletopcv/core)</a><a href="/privacy/">Privacy</a><a href="/notices.txt">Third-party notices</a><a href="mailto:support@tabletop.cv">support@tabletop.cv</a></p>
+        <p><b>Project</b><a href="/docs/">Docs</a><a href="https://github.com/TabletopCV/tabletopcv" target="_blank" rel="noopener noreferrer">GitHub</a><a href="https://discord.gg/dsmmyU6RTG" target="_blank" rel="noopener noreferrer">Discord</a><a href="https://pypi.org/project/tabletopcv/" target="_blank" rel="noopener noreferrer">PyPI (v0.26.0)</a><a href="https://www.npmjs.com/package/@tabletopcv/core" target="_blank" rel="noopener noreferrer">npm (@tabletopcv/core)</a><a href="/privacy/">Privacy</a><a href="/notices.txt">Third-party notices</a><a href="mailto:support@tabletop.cv">support@tabletop.cv</a></p>
       </nav>
       <p class="footer-note">
         Apache-2.0 open source. Independent fan and developer toolkit; not endorsed by Wizards

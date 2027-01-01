@@ -14,7 +14,7 @@ Serves:
 - `/privacy/` Privacy policy (`public/privacy/`)
 - `/lib/` and `/_chunks/` Shared ONNX Runtime Web JSEP loader with streaming WASM reassembly (`worker/`)
 
-All inference runs client-side via `@tabletopcv/core` (`0.25.0`) and `onnxruntime-web` (`1.29.0`). No binary media, card artwork, or model weights are committed to this repository.
+All inference runs client-side via `@tabletopcv/core` (`0.26.0`) and `onnxruntime-web` (`1.29.0`). No binary media, card artwork, or model weights are committed to this repository.
 
 ## Requirements
 

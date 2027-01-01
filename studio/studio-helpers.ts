@@ -14,8 +14,14 @@ import {
   validatePackArtTemplate,
   validatePackManifest,
 } from "@tabletopcv/core";
-import { pointInQuad } from "@tabletopcv/core/experimental";
+import {
+  eventsToJsonl,
+  pointInQuad,
+  type TableEventV2,
+  type TableNormalizedRect,
+} from "@tabletopcv/core/experimental";
 import { validatePackHttpsUrl } from "@tabletopcv/core/internal";
+import type { StudioTableLayout } from "./studio-protocol.js";
 
 export const VIDEO_CONTROLS_BAND_PX = 72;
 export const MIN_LOOP_DELAY_MS = 250;
@@ -1136,13 +1142,14 @@ export interface BuildHostedPackZipInput {
   readonly manifest: PackManifestV1;
   readonly catalogBytes: Uint8Array;
   readonly bankBytes: Uint8Array;
+  readonly spatialBytes?: Uint8Array | null;
   readonly baseUrl: string;
   readonly artUrlTemplate?: string;
   readonly artAttribution?: string;
 }
 
 export type BuildHostedPackZipResult =
-  | { readonly ok: true; readonly manifestUrl: string; readonly zipBytes: Uint8Array }
+  | { readonly ok: true; readonly manifestUrl: string; readonly zipBytes: Uint8Array; readonly fileCount: 3 | 4 }
   | { readonly ok: false; readonly error: string };
 
 function rawBaseUrlHasTraversal(rawUrl: string): boolean {
@@ -1431,7 +1438,11 @@ function isSafeHfSegment(seg: string): boolean {
  * Build a copyable shell upload command snippet for a validated hosted Pack v1 URL.
  * Rejects control characters and strictly single-quotes all dynamic arguments.
  */
-export function buildHostingCommandSnippets(packId: string, rawBaseUrl: string): HostingCommandSnippet | null {
+export function buildHostingCommandSnippets(
+  packId: string,
+  rawBaseUrl: string,
+  opts?: { readonly hasSpatial?: boolean },
+): HostingCommandSnippet | null {
   if (CONTROL_OR_BIDI_TEST_RE.test(packId) || CONTROL_OR_BIDI_TEST_RE.test(rawBaseUrl)) return null;
   const norm = normalizeHostedPackBaseUrl(rawBaseUrl);
   if (!norm.ok) return null;
@@ -1474,17 +1485,22 @@ export function buildHostingCommandSnippets(packId: string, rawBaseUrl: string):
     }
   }
 
+  const hasSpatial = opts?.hasSpatial === true;
+  const fileList = hasSpatial
+    ? "tabletopcv-pack.json, catalog.json, bank.bin, and spatial.bin"
+    : "tabletopcv-pack.json, catalog.json, and bank.bin";
+  const fileCount = hasSpatial ? 4 : 3;
   return {
     label: "Unzip and upload:",
-    command: `${unzipLine}\n# Upload tabletopcv-pack.json, catalog.json, and bank.bin from ${dirName}/ to ${norm.normalizedBase}`,
-    hint: "Keep all 3 files side by side in that public HTTPS folder.",
+    command: `${unzipLine}\n# Upload ${fileList} from ${dirName}/ to ${norm.normalizedBase}`,
+    hint: `Keep all ${fileCount} files side by side in that public HTTPS folder.`,
   };
 }
 
 /**
  * Rewrite an in-memory local Pack v1 manifest for static HTTPS hosting, validate the remote
- * manifest with `@tabletopcv/core` (`universal-v0.24`), and re-zip the 3 pack files with zero
- * re-embedding.
+ * manifest with `@tabletopcv/core` (`universal-v0.24`), and re-zip the pack files (including
+ * optional `spatial.bin`) with zero re-embedding.
  */
 export function buildHostedPackZipFromLocal(input: BuildHostedPackZipInput): BuildHostedPackZipResult {
   const norm = normalizeHostedPackBaseUrl(input.baseUrl);
@@ -1498,6 +1514,17 @@ export function buildHostedPackZipFromLocal(input: BuildHostedPackZipInput): Bui
 
   const catalogUrl = `${normalizedBase}catalog.json`;
   const bankUrl = `${normalizedBase}bank.bin`;
+  const spatialBytes = input.spatialBytes ?? null;
+  const hasSpatial =
+    spatialBytes !== null &&
+    typeof bank.spatialSha256 === "string" &&
+    bank.spatialSha256.length > 0 &&
+    typeof bank.spatialBytes === "number" &&
+    bank.spatialBytes > 0;
+  if (hasSpatial && spatialBytes.byteLength !== bank.spatialBytes) {
+    return { ok: false, error: "Could not create hosted pack: spatial.bin byte length does not match manifest." };
+  }
+  const spatialUrl = hasSpatial ? `${normalizedBase}spatial.bin` : null;
 
   const rawArtTpl = (input.artUrlTemplate ?? "").trim();
   let artSection:
@@ -1546,6 +1573,13 @@ export function buildHostedPackZipFromLocal(input: BuildHostedPackZipInput): Bui
         url: bankUrl,
         sha256: bank.sha256,
         bytes: bank.bytes,
+        ...(hasSpatial && spatialUrl
+          ? {
+              spatialUrl,
+              spatialSha256: bank.spatialSha256,
+              spatialBytes: bank.spatialBytes,
+            }
+          : {}),
         acceptTau: bank.acceptTau,
         acceptDelta: bank.acceptDelta,
         ...(bank.rotationRetry !== undefined ? { rotationRetry: bank.rotationRetry } : {}),
@@ -1574,13 +1608,402 @@ export function buildHostedPackZipFromLocal(input: BuildHostedPackZipInput): Bui
   }
 
   const manifestBytes = new TextEncoder().encode(`${JSON.stringify(validation.manifest, null, 2)}\n`);
-  const zipBytes = buildZipBytes([
+  const zipEntries = [
     { name: "tabletopcv-pack.json", bytes: manifestBytes },
     { name: "catalog.json", bytes: input.catalogBytes },
     { name: "bank.bin", bytes: input.bankBytes },
-  ]);
+  ];
+  if (hasSpatial && spatialBytes) {
+    zipEntries.push({ name: "spatial.bin", bytes: spatialBytes });
+  }
+  const zipBytes = buildZipBytes(zipEntries);
 
-  return { ok: true, manifestUrl, zipBytes };
+  return { ok: true, manifestUrl, zipBytes, fileCount: hasSpatial ? 4 : 3 };
+}
+
+export const STUDIO_TABLE_LAYOUTS: readonly StudioTableLayout[] = [
+  "unset",
+  "2p_lr",
+  "2p_tb",
+  "2p_lr_upright",
+  "solo",
+];
+
+export const STUDIO_TABLE_LAYOUT_LABELS: Readonly<Record<StudioTableLayout, string>> = {
+  unset: "No seats",
+  "2p_lr": "2p Left / Right",
+  "2p_tb": "2p Top / Bottom",
+  "2p_lr_upright": "2p Left / Right (upright)",
+  solo: "Solo",
+};
+
+/** Return true when `value` is a supported Studio seat layout preset. */
+export function isStudioTableLayout(value: unknown): value is StudioTableLayout {
+  return (
+    value === "unset" ||
+    value === "2p_lr" ||
+    value === "2p_tb" ||
+    value === "2p_lr_upright" ||
+    value === "solo"
+  );
+}
+
+/** Convert pixel hand bounding boxes from `FrameAnalysis` into clamped normalized rects for `TableStateV2`. */
+export function extractNormalizedHands(
+  boxes: readonly { readonly cls: number; readonly box: readonly [number, number, number, number] }[],
+  handClass: number,
+  frameWidth: number,
+  frameHeight: number,
+): TableNormalizedRect[] {
+  if (!(frameWidth > 0 && frameHeight > 0)) return [];
+  const hands: TableNormalizedRect[] = [];
+  for (let i = 0; i < boxes.length; i += 1) {
+    const b = boxes[i]!;
+    if (b.cls !== handClass) continue;
+    const [bx, by, bw, bh] = b.box;
+    if (!Number.isFinite(bx) || !Number.isFinite(by) || !Number.isFinite(bw) || !Number.isFinite(bh)) continue;
+    const x0 = Math.max(0, Math.min(1, bx / frameWidth));
+    const y0 = Math.max(0, Math.min(1, by / frameHeight));
+    const x1 = Math.max(0, Math.min(1, (bx + bw) / frameWidth));
+    const y1 = Math.max(0, Math.min(1, (by + bh) / frameHeight));
+    const nw = x1 - x0;
+    const nh = y1 - y0;
+    if (x0 < 1 && y0 < 1 && nw > 0 && nh > 0) {
+      hands.push([x0, y0, nw, nh]);
+    }
+  }
+  return hands;
+}
+
+/** Apply user card replacements and false-hit dismissals to `TableEventV2` records for UI and JSONL export. */
+export function applyCorrectionsToTableEvents(
+  events: readonly TableEventV2[],
+  corrections: CardCorrectionMap,
+): TableEventV2[] {
+  if (corrections.size === 0) return [...events];
+  const out: TableEventV2[] = [];
+  for (let i = 0; i < events.length; i += 1) {
+    const ev = events[i]!;
+    if (!ev.kind.startsWith("card.")) {
+      out.push(ev);
+      continue;
+    }
+    const rawCardId = typeof ev.payload.cardId === "string" ? ev.payload.cardId : null;
+    if (!rawCardId) {
+      out.push(ev);
+      continue;
+    }
+    const corr = corrections.get(rawCardId);
+    if (corr?.kind === "dismiss") continue;
+
+    let nextPayload: Record<string, unknown> | null = null;
+    if (corr?.kind === "replace") {
+      const targetId = displayCardIdLabel(corr.targetCardId, "CUSTOM");
+      nextPayload = {
+        ...ev.payload,
+        cardId: targetId,
+        name: corr.targetName,
+      };
+      if (typeof ev.payload.identity === "string") {
+        nextPayload.identity = corr.targetName;
+      }
+      if (ev.kind === "card.identified") {
+        if (typeof ev.payload.toCardId === "string") nextPayload.toCardId = targetId;
+        if (typeof ev.payload.toName === "string") nextPayload.toName = corr.targetName;
+        if (typeof ev.payload.toIdentity === "string") nextPayload.toIdentity = corr.targetName;
+      }
+    }
+
+    if (ev.kind === "card.identified" && typeof ev.payload.fromCardId === "string") {
+      const fromCorr = corrections.get(ev.payload.fromCardId);
+      if (fromCorr?.kind === "replace") {
+        const fromId = displayCardIdLabel(fromCorr.targetCardId, "CUSTOM");
+        nextPayload = {
+          ...(nextPayload ?? ev.payload),
+          fromCardId: fromId,
+          fromName: fromCorr.targetName,
+          ...(typeof ev.payload.fromIdentity === "string" ? { fromIdentity: fromCorr.targetName } : {}),
+        };
+      }
+    }
+
+    out.push(nextPayload ? { ...ev, payload: nextPayload } : ev);
+  }
+  return out;
+}
+
+/** Serialize `TableEventV2` records (with active card fixes applied) to canonical sorted-key JSONL. */
+export function formatTableEventsJsonl(
+  events: readonly TableEventV2[],
+  corrections: CardCorrectionMap,
+): string {
+  const adjusted = applyCorrectionsToTableEvents(events, corrections);
+  return eventsToJsonl(adjusted);
+}
+
+export interface PlayByPlayRow {
+  readonly seq: number;
+  readonly kind: TableEventV2["kind"];
+  readonly tSec: number;
+  readonly title: string;
+  readonly subtitle: string;
+  readonly badge: string;
+  readonly badgeState: "lock" | "rot" | "hold" | "fixed";
+  readonly cardId: string | null;
+  readonly rawCardId: string | null;
+  readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null;
+  readonly fixed: boolean;
+}
+
+function formatSeatLabel(seat: unknown): string | null {
+  return typeof seat === "string" && seat.trim() ? `Seat ${seat.trim()}` : null;
+}
+
+function formatTransitionLabel(transition: unknown): string | null {
+  if (transition === "hand_to_board") return "from hand";
+  if (transition === "hand_pickup") return "picked up";
+  if (transition === "board_to_discard") return "to discard";
+  if (transition === "board_to_board") return "across table";
+  return null;
+}
+
+function formatLeftReasonLabel(reason: unknown): string | null {
+  if (reason === "replaced") return "covered by another card";
+  if (reason === "face_hidden") return "turned face down";
+  if (reason === "roi_excluded") return "outside table";
+  if (reason === "discontinuity") return "after video jump";
+  if (reason === "timeout" || reason === "clear") return "cleared from table";
+  return null;
+}
+
+function extractNormalizedBoxFromPayload(
+  payload: Readonly<Record<string, unknown>>,
+): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null {
+  const raw = payload.box;
+  if (
+    Array.isArray(raw) &&
+    raw.length === 4 &&
+    raw.every((v) => typeof v === "number" && Number.isFinite(v))
+  ) {
+    const [x, y, width, height] = raw as [number, number, number, number];
+    if (width > 0 && height > 0) return { x, y, width, height };
+  }
+  return null;
+}
+
+/**
+ * Append incoming `TableEventV2` records while keeping the buffer bounded to `maxEvents`.
+ * When evicting older events, preserves the most recent `table.layout` event from the evicted
+ * prefix unless the retained tail already begins with a `table.layout` event.
+ */
+export function appendBoundedTableEvents(
+  existing: readonly TableEventV2[],
+  incoming: readonly TableEventV2[],
+  maxEvents: number,
+): TableEventV2[] {
+  const cap = Math.max(1, Math.floor(maxEvents));
+  const combined = incoming.length === 0 ? [...existing] : [...existing, ...incoming];
+  if (combined.length <= cap) return combined;
+  if (cap === 1) return combined.slice(-1);
+
+  const tentativeTail = combined.slice(-cap);
+  if (tentativeTail[0]?.kind === "table.layout") {
+    return tentativeTail;
+  }
+  const splitIdx = combined.length - (cap - 1);
+  let latestEvictedLayout: TableEventV2 | null = null;
+  for (let i = splitIdx - 1; i >= 0; i -= 1) {
+    if (combined[i]!.kind === "table.layout") {
+      latestEvictedLayout = combined[i]!;
+      break;
+    }
+  }
+  const tail = combined.slice(splitIdx);
+  if (!latestEvictedLayout || tail[0]?.kind === "table.layout") {
+    return combined.slice(-cap);
+  }
+  return [latestEvictedLayout, ...tail];
+}
+
+/**
+ * Project raw `TableEventV2` records (with active user corrections) into clean play-by-play rows
+ * for Studio's Timeline panel. Keeps Palette #1 state categories (`lock`, `rot`, `hold`, `fixed`).
+ */
+export function formatPlayByPlayRows(
+  rawEvents: readonly TableEventV2[],
+  corrections: CardCorrectionMap,
+): PlayByPlayRow[] {
+  const rows: PlayByPlayRow[] = [];
+  for (let i = 0; i < rawEvents.length; i += 1) {
+    const ev = rawEvents[i]!;
+    if (ev.kind === "table.layout" || ev.kind === "table.snapshot") continue;
+    const tSec = Math.max(0, ev.tMs / 1000);
+
+    if (ev.kind === "table.reset") {
+      const reason = ev.payload.reason === "discontinuity" ? "Video jump detected" : "Table tracking reset";
+      rows.push({
+        seq: ev.seq,
+        kind: ev.kind,
+        tSec,
+        title: "Board reset",
+        subtitle: reason,
+        badge: "Reset",
+        badgeState: "hold",
+        cardId: null,
+        rawCardId: null,
+        box: null,
+        fixed: false,
+      });
+      continue;
+    }
+
+    const rawCardId = typeof ev.payload.cardId === "string" ? ev.payload.cardId : null;
+    const corr = rawCardId ? corrections.get(rawCardId) : undefined;
+    if (corr?.kind === "dismiss") continue;
+
+    const fixed = corr?.kind === "replace";
+    const cardId = fixed ? corr.targetCardId : rawCardId;
+    const rawName = typeof ev.payload.name === "string" && ev.payload.name.trim() ? ev.payload.name.trim() : (rawCardId ?? "Card");
+    const title = fixed ? corr.targetName : rawName;
+    const box = extractNormalizedBoxFromPayload(ev.payload);
+
+    if (ev.kind === "card.entered") {
+      const relinked = ev.payload.relinked === true;
+      const parts: string[] = [];
+      const seat = formatSeatLabel(ev.payload.seat);
+      if (seat) parts.push(seat);
+      const trans = formatTransitionLabel(ev.payload.transition);
+      if (trans) parts.push(trans);
+      if (relinked && typeof ev.payload.gapMs === "number" && Number.isFinite(ev.payload.gapMs)) {
+        parts.push(`re-linked after ${(ev.payload.gapMs / 1000).toFixed(1)}s`);
+      } else if (relinked) {
+        parts.push("re-linked track");
+      }
+      if (parts.length === 0) parts.push("Entered table");
+      rows.push({
+        seq: ev.seq,
+        kind: ev.kind,
+        tSec,
+        title,
+        subtitle: parts.join(" · "),
+        badge: relinked ? "Re-linked" : "Entered",
+        badgeState: relinked ? "rot" : "lock",
+        cardId,
+        rawCardId,
+        box,
+        fixed,
+      });
+      continue;
+    }
+
+    if (ev.kind === "card.turned") {
+      const tapped = ev.payload.toTapped === true || ev.payload.toPose === "sideways";
+      const parts: string[] = [];
+      const seat = formatSeatLabel(ev.payload.seat);
+      if (seat) parts.push(seat);
+      parts.push(tapped ? "turned sideways" : "returned upright");
+      rows.push({
+        seq: ev.seq,
+        kind: ev.kind,
+        tSec,
+        title,
+        subtitle: parts.join(" · "),
+        badge: tapped ? "Tapped" : "Untapped",
+        badgeState: "rot",
+        cardId,
+        rawCardId,
+        box,
+        fixed,
+      });
+      continue;
+    }
+
+    if (ev.kind === "card.moved") {
+      const toDiscard = ev.payload.transition === "board_to_discard";
+      const relinked = ev.payload.relinked === true;
+      const fromSeat = formatSeatLabel(ev.payload.fromSeat);
+      const toSeat = formatSeatLabel(ev.payload.toSeat);
+      const parts: string[] = [];
+      if (fromSeat && toSeat && fromSeat !== toSeat) parts.push(`${fromSeat} -> ${toSeat}`);
+      else if (toSeat) parts.push(toSeat);
+      else if (fromSeat) parts.push(fromSeat);
+      const trans = formatTransitionLabel(ev.payload.transition);
+      if (trans) parts.push(trans);
+      if (relinked && typeof ev.payload.gapMs === "number" && Number.isFinite(ev.payload.gapMs)) {
+        parts.push(`re-linked (${(ev.payload.gapMs / 1000).toFixed(1)}s)`);
+      }
+      if (parts.length === 0) parts.push("Moved on table");
+      rows.push({
+        seq: ev.seq,
+        kind: ev.kind,
+        tSec,
+        title,
+        subtitle: parts.join(" · "),
+        badge: toDiscard ? "Discard" : relinked ? "Re-linked" : "Moved",
+        badgeState: toDiscard ? "hold" : relinked ? "rot" : "lock",
+        cardId,
+        rawCardId,
+        box,
+        fixed,
+      });
+      continue;
+    }
+
+    if (ev.kind === "card.left") {
+      const toDiscard = ev.payload.transition === "board_to_discard";
+      const pickedUp = ev.payload.transition === "hand_pickup";
+      const parts: string[] = [];
+      const trans = formatTransitionLabel(ev.payload.transition);
+      if (trans) parts.push(trans);
+      else {
+        const reason = formatLeftReasonLabel(ev.payload.reason);
+        if (reason) parts.push(reason);
+      }
+      if (parts.length === 0) parts.push("Left table");
+      rows.push({
+        seq: ev.seq,
+        kind: ev.kind,
+        tSec,
+        title,
+        subtitle: parts.join(" · "),
+        badge: toDiscard ? "Discard" : pickedUp ? "Picked up" : "Left",
+        badgeState: "hold",
+        cardId,
+        rawCardId,
+        box,
+        fixed,
+      });
+      continue;
+    }
+
+    if (ev.kind === "card.identified") {
+      const fromCardId = typeof ev.payload.fromCardId === "string" ? ev.payload.fromCardId : null;
+      const fromCorr = fromCardId ? corrections.get(fromCardId) : undefined;
+      let fromName: string | null = null;
+      if (fromCorr?.kind === "replace") {
+        fromName = fromCorr.targetName;
+      } else if (fromCorr?.kind !== "dismiss") {
+        fromName =
+          typeof ev.payload.fromName === "string" && ev.payload.fromName.trim()
+            ? ev.payload.fromName.trim()
+            : fromCardId;
+      }
+      rows.push({
+        seq: ev.seq,
+        kind: ev.kind,
+        tSec,
+        title,
+        subtitle: fromName ? `Updated from ${fromName}` : "Updated card match",
+        badge: "Updated",
+        badgeState: "rot",
+        cardId,
+        rawCardId,
+        box,
+        fixed,
+      });
+    }
+  }
+  return rows;
 }
 
 export type ByteProgressCb = (loadedBytes: number, totalBytes: number) => void;

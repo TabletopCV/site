@@ -57,13 +57,16 @@ const mockState = {
   scannerPushGate: null as Deferred<void> | null,
   scannerPushActive: false,
   scannerResetDuringPush: false,
+  scannerNextStep: null as (() => { analysis: unknown; boardStep: unknown }) | null,
   spatialOpenSignals: [] as AbortSignal[],
   spatialOpenGate: null as Deferred<void> | null,
   spatialFetchBehavior: null as ((url: string, init?: RequestInit) => Promise<Response>) | null,
+  spatialAttachedCount: 0,
   embedderCreateCount: 0,
   detectorCreateCount: 0,
   embedderShouldThrowWebGpu: false,
   buildEmbedCallCount: 0,
+  buildReturnsSpatial: false,
   corruptFirstDetectorSha: false,
   shaCheckCount: 0,
 };
@@ -74,13 +77,16 @@ function resetMockState(): void {
   mockState.scannerPushGate = null;
   mockState.scannerPushActive = false;
   mockState.scannerResetDuringPush = false;
+  mockState.scannerNextStep = null;
   mockState.spatialOpenSignals = [];
   mockState.spatialOpenGate = null;
   mockState.spatialFetchBehavior = null;
+  mockState.spatialAttachedCount = 0;
   mockState.embedderCreateCount = 0;
   mockState.detectorCreateCount = 0;
   mockState.embedderShouldThrowWebGpu = false;
   mockState.buildEmbedCallCount = 0;
+  mockState.buildReturnsSpatial = false;
   mockState.corruptFirstDetectorSha = false;
   mockState.shaCheckCount = 0;
 }
@@ -156,7 +162,7 @@ vi.mock("@tabletopcv/core", () => {
       mockState.scannerResetCalls += 1;
     }
     setAllowlist(): void {}
-    async push(): Promise<{ analysis: null; boardStep: null }> {
+    async push(): Promise<{ analysis: unknown; boardStep: unknown }> {
       mockState.scannerPushActive = true;
       mockState.scannerPushStarted?.resolve();
       try {
@@ -166,6 +172,9 @@ vi.mock("@tabletopcv/core", () => {
       } finally {
         mockState.scannerPushActive = false;
       }
+      if (mockState.scannerNextStep) {
+        return mockState.scannerNextStep();
+      }
       return { analysis: null, boardStep: null };
     }
     appearances(): readonly unknown[] {
@@ -173,7 +182,9 @@ vi.mock("@tabletopcv/core", () => {
     }
   }
   class MockPipeline {
-    setSpatial(): void {}
+    setSpatial(): void {
+      mockState.spatialAttachedCount += 1;
+    }
     async analyze() {
       return {
         frame: { width: 64, height: 64 },
@@ -212,16 +223,33 @@ vi.mock("@tabletopcv/core", () => {
       cardIds: new Set(["RIFTBOUND-1", "POKEMON-1", "MTG-1", "LORCANA-1", "CARD-1"].slice(0, ref.cardCount ? 5 : 5)),
     }),
     validatePackBankBytes: async () => [],
+    validatePackSpatialBytes: async (bytes: Uint8Array, ref: { spatialSha256?: string; spatialBytes?: number }) => {
+      if (ref.spatialBytes !== undefined && bytes.byteLength !== ref.spatialBytes) {
+        return [{ code: "bytes_mismatch", path: "spatial.bin", message: "spatial.bin size mismatch" }];
+      }
+      if (ref.spatialSha256 && sha256Hex(bytes) !== ref.spatialSha256) {
+        return [{ code: "sha256_mismatch", path: "spatial.bin", message: "spatial.bin SHA-256 mismatch" }];
+      }
+      return [];
+    },
     buildBrowserPack: async () => {
       mockState.buildEmbedCallCount += 1;
       if (mockState.embedderShouldThrowWebGpu && mockState.buildEmbedCallCount === 1) {
         throw new Error("WebGPU device lost during embed");
       }
+      const spatialBytes = mockState.buildReturnsSpatial ? new Uint8Array([0x43, 0x56, 0x53, 0x50, 0x41, 0x54, 0x00, 0x02]) : null;
       const pack = makePackManifest("custom-pack");
+      if (spatialBytes) {
+        const bank = pack.manifest.banks[0] as Record<string, unknown>;
+        bank.spatialPath = "spatial.bin";
+        bank.spatialSha256 = sha256Hex(spatialBytes);
+        bank.spatialBytes = spatialBytes.byteLength;
+      }
       return {
         manifest: pack.manifest,
         catalogBytes: pack.catBytes,
         bankBytes: pack.bankBytes,
+        spatialBytes,
         zipBytes: new Uint8Array([0x50, 0x4b, 0x05, 0x06]),
       };
     },
@@ -229,15 +257,18 @@ vi.mock("@tabletopcv/core", () => {
   };
 });
 
-vi.mock("@tabletopcv/core/experimental", () => {
+vi.mock("@tabletopcv/core/experimental", async () => {
+  const actual = await vi.importActual<typeof import("@tabletopcv/core/experimental")>("@tabletopcv/core/experimental");
   class MockBoardGraph {
     reset(): void {}
   }
   class MockSpatialStage {}
   return {
+    ...actual,
     BoardGraph: MockBoardGraph,
     DEFAULT_SPATIAL_CONFIG: {},
     SpatialStage: MockSpatialStage,
+    parseSpatialIndex: (bytes: Uint8Array) => ({ totalBytes: bytes.byteLength }),
     quadTiltDeg: () => 0,
     LazyRangeSpatialIndex: {
       async open(url: string, options: { fetchFn?: typeof fetch } = {}) {
@@ -289,6 +320,15 @@ vi.mock("@tabletopcv/core/internal", () => {
       spatialBytes: 40 * 1024 * 1024,
     },
     spatialShapeMismatch: () => null,
+    validatePackHttpsUrl: (url: string, path: string) => {
+      try {
+        const parsed = new URL(url);
+        if (parsed.protocol !== "https:") return { code: "bad_url", path, message: "must use https://" };
+        return null;
+      } catch {
+        return { code: "bad_url", path, message: "invalid URL" };
+      }
+    },
   };
 });
 
@@ -1054,5 +1094,299 @@ describe("studio-worker", () => {
       expect(zipErr.message).toContain("boom in hosted zip");
     }
     zipSpy.mockRestore();
+  });
+
+  it("streams TableStateV2 play-by-play events, updates layouts mid-session, and resets on scanner reset", async () => {
+    const riftbound = makePackManifest("riftbound");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith("riftbound-pack.json")) return new Response(JSON.stringify(riftbound.manifest), { status: 200 });
+        if (url.includes("/riftbound/catalog.json")) return new Response(new Uint8Array(riftbound.catBytes), { status: 200 });
+        if (url.includes("/riftbound/bank.bin")) return new Response(new Uint8Array(riftbound.bankBytes), { status: 200 });
+        if (url === VALID_DETECTOR_URL) return new Response(new Uint8Array(VALID_DETECTOR_BYTES), { status: 200 });
+        if (url === VALID_RECOGNIZER_URL) return new Response(new Uint8Array(VALID_RECOGNIZER_BYTES), { status: 200 });
+        throw new Error(`Unexpected URL ${url}`);
+      }),
+    );
+
+    const uprightQuad: readonly [readonly [number, number], readonly [number, number], readonly [number, number], readonly [number, number]] = [
+      [100, 100],
+      [200, 100],
+      [200, 240],
+      [100, 240],
+    ];
+    let frameIdx = 0;
+    mockState.scannerNextStep = () => {
+      const idx = frameIdx++;
+      return {
+        analysis: {
+          frame: { width: 1000, height: 600 },
+          boxes: [
+            {
+              cls: 2,
+              score: 0.9,
+              box: [80, 90, 140, 160],
+              quad: null,
+              face: null,
+            },
+          ],
+          timings: { analyzeMs: 5 },
+        },
+        boardStep: {
+          frameIndex: idx,
+          tSec: idx * 0.5,
+          discontinuity: false,
+          tracks: [
+            {
+              trackId: "t1",
+              cls: 0,
+              state: "VISIBLE",
+              confirmed: true,
+              lockedCardId: "RIFTBOUND-1",
+              lockedName: "Riftbound One",
+              lockedIdentity: "Riftbound One",
+              lockConfidence: 0.92,
+              box: [100, 100, 100, 140],
+              settledBox: [100, 100, 100, 140],
+              quad: uprightQuad,
+              settledQuad: uprightQuad,
+              observedLook: 0,
+              observedMatchesLock: true,
+              occludedBy: [],
+              occlusionReasons: [],
+              provenance: "observed",
+            },
+          ],
+          byDetIndex: new Map(),
+          removedTracks: [],
+        },
+      };
+    };
+
+    const w = await bootWorker();
+    w.send({
+      type: "pushFrame",
+      requestId: 1,
+      sessionToken: 1,
+      target: { kind: "remote", key: "riftbound" },
+      width: 1000,
+      height: 600,
+      rgba: new ArrayBuffer(16),
+      tSec: 0,
+      boostLines: [],
+      tableLayout: "2p_lr",
+    });
+    let firstSessionId = "";
+    const res1 = await w.waitFor((m) => "requestId" in m && m.requestId === 1 && m.type !== "progress");
+    expect(res1.type).toBe("frameResult");
+    if (res1.type === "frameResult") {
+      expect(res1.tableLayout).toBe("2p_lr");
+      expect(res1.tableSessionId).toMatch(/^studio-[a-z0-9]+-\d+$/);
+      firstSessionId = res1.tableSessionId;
+      const kinds = res1.newTableEvents.map((e) => e.kind);
+      expect(kinds).toContain("table.layout");
+      expect(kinds).toContain("card.entered");
+      const entered = res1.newTableEvents.find((e) => e.kind === "card.entered");
+      expect(entered?.payload.transition).toBe("hand_to_board");
+    }
+
+    // Switch layout mid-session and confirm a new table.layout event is returned.
+    w.send({
+      type: "setTableLayout",
+      requestId: 2,
+      sessionToken: 1,
+      layout: "2p_tb",
+    });
+    const layoutRes = await w.waitFor((m) => "requestId" in m && m.requestId === 2);
+    expect(layoutRes.type).toBe("tableLayoutResult");
+    if (layoutRes.type === "tableLayoutResult") {
+      expect(layoutRes.layout).toBe("2p_tb");
+      expect(layoutRes.newTableEvents).toHaveLength(1);
+      expect(layoutRes.newTableEvents[0]!.kind).toBe("table.layout");
+    }
+
+    // Reject unknown table layout strings cleanly on both setTableLayout and pushFrame.
+    w.send({
+      type: "setTableLayout",
+      requestId: 3,
+      sessionToken: 1,
+      layout: "invalid_layout" as never,
+    });
+    const badLayout = await w.waitFor((m) => "requestId" in m && m.requestId === 3);
+    expect(badLayout.type).toBe("error");
+
+    w.send({
+      type: "pushFrame",
+      requestId: 4,
+      sessionToken: 1,
+      target: { kind: "remote", key: "riftbound" },
+      width: 1000,
+      height: 600,
+      rgba: new ArrayBuffer(16),
+      tSec: 0.5,
+      boostLines: [],
+      tableLayout: "invalid_layout" as never,
+    });
+    const badFrameLayout = await w.waitFor((m) => "requestId" in m && m.requestId === 4);
+    expect(badFrameLayout.type).toBe("error");
+
+    // Reset scanner advances sessionToken and resets TableStateV2 with a fresh tableSessionId and seq=1.
+    w.send({ type: "resetScanner", sessionToken: 2 });
+
+    // Stale setTableLayout from an earlier sessionToken is ignored without mutating currentTableLayout.
+    w.send({
+      type: "setTableLayout",
+      requestId: 5,
+      sessionToken: 1,
+      layout: "solo",
+    });
+    const staleLayout = await w.waitFor((m) => "requestId" in m && m.requestId === 5);
+    expect(staleLayout.type).toBe("stale");
+
+    // Valid setTableLayout right after resetScanner must see activeTableState === null (no dead-session events).
+    w.send({
+      type: "setTableLayout",
+      requestId: 55,
+      sessionToken: 2,
+      layout: "2p_tb",
+    });
+    const postResetLayout = await w.waitFor((m) => "requestId" in m && m.requestId === 55);
+    expect(postResetLayout.type).toBe("tableLayoutResult");
+    if (postResetLayout.type === "tableLayoutResult") {
+      expect(postResetLayout.tableSessionId).toBeNull();
+      expect(postResetLayout.newTableEvents).toEqual([]);
+    }
+
+    w.send({
+      type: "pushFrame",
+      requestId: 6,
+      sessionToken: 2,
+      target: { kind: "remote", key: "riftbound" },
+      width: 1000,
+      height: 600,
+      rgba: new ArrayBuffer(16),
+      tSec: 0,
+      boostLines: [],
+    });
+    const resAfterReset = await w.waitFor((m) => "requestId" in m && m.requestId === 6 && m.type !== "progress");
+    expect(resAfterReset.type).toBe("frameResult");
+    if (resAfterReset.type === "frameResult") {
+      expect(resAfterReset.tableSessionId).not.toBe(firstSessionId);
+      expect(resAfterReset.tableLayout).toBe("2p_tb");
+      expect(resAfterReset.newTableEvents[0]!.seq).toBe(1);
+    }
+  });
+
+  it("propagates single-pass spatial.bin from buildPackStart to built engine and 4-file hosted ZIP", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url === VALID_DETECTOR_URL) return new Response(new Uint8Array(VALID_DETECTOR_BYTES), { status: 200 });
+        if (url === VALID_RECOGNIZER_URL) return new Response(new Uint8Array(VALID_RECOGNIZER_BYTES), { status: 200 });
+        throw new Error(`Unexpected URL ${url}`);
+      }),
+    );
+    mockState.buildReturnsSpatial = true;
+
+    const w = await bootWorker();
+    w.send({
+      type: "buildPackStart",
+      requestId: 20,
+      buildToken: 1,
+      spec: { packId: "sp-pack", displayName: "Spatial Pack", shortName: "SP", cardFormat: "standard", twitchCategories: [] },
+      itemsMeta: [{ id: "C1", name: "Card 1" }],
+    });
+    const built = await w.waitFor((m) => "requestId" in m && m.requestId === 20 && m.type !== "progress");
+    expect(built.type).toBe("buildPackDone");
+    if (built.type === "buildPackDone") {
+      expect(built.spatialSize).toBe(8);
+      expect(built.fileCount).toBe(4);
+    }
+
+    // Loading the built pack attaches the in-memory spatial index to the pipeline.
+    w.send({
+      type: "ensureEngine",
+      requestId: 21,
+      sessionToken: 1,
+      target: { kind: "built" },
+      boostLines: [],
+    });
+    const ready = await w.waitFor((m) => "requestId" in m && m.requestId === 21 && m.type !== "progress");
+    expect(ready.type).toBe("engineReady");
+    expect(mockState.spatialAttachedCount).toBe(1);
+
+    // Hosted zip export automatically includes spatial.bin as file 4.
+    w.send({
+      type: "buildHostedZip",
+      requestId: 22,
+      baseUrl: "https://you.github.io/sp-pack/",
+    });
+    const hosted = await w.waitFor((m) => "requestId" in m && m.requestId === 22);
+    expect(hosted.type).toBe("hostedZipDone");
+    if (hosted.type === "hostedZipDone") {
+      expect(hosted.fileCount).toBe(4);
+    }
+
+    // Local pack registration rejects tampered spatial.bin bytes when manifest pins spatialSha256.
+    const localPack = makePackManifest("local-sp");
+    const goodSpatial = new Uint8Array([0x43, 0x56, 0x53, 0x50, 0x41, 0x54, 0x00, 0x02]);
+    const badSpatial = new Uint8Array([0x43, 0x56, 0x53, 0x50, 0x41, 0x54, 0x00, 0xff]);
+    const localBank = localPack.manifest.banks[0] as Record<string, unknown>;
+    delete localBank.url;
+    localBank.path = "bank.bin";
+    localBank.spatialPath = "spatial.bin";
+    localBank.spatialSha256 = sha256Hex(goodSpatial);
+    localBank.spatialBytes = goodSpatial.byteLength;
+    const localCat = localPack.manifest.catalog as Record<string, unknown>;
+    delete localCat.url;
+    localCat.path = "catalog.json";
+
+    w.send({
+      type: "registerLocalPack",
+      requestId: 23,
+      sessionToken: 2,
+      manifestRaw: localPack.manifest as unknown as Record<string, unknown>,
+      catBytes: localPack.catBytes.buffer.slice(0),
+      bankBytes: localPack.bankBytes.buffer.slice(0),
+      spatialBytes: badSpatial.buffer.slice(0),
+      boostLines: [],
+    });
+    const badReg = await w.waitFor((m) => "requestId" in m && m.requestId === 23 && m.type !== "progress");
+    expect(badReg.type).toBe("error");
+
+    w.send({
+      type: "registerLocalPack",
+      requestId: 24,
+      sessionToken: 3,
+      manifestRaw: localPack.manifest as unknown as Record<string, unknown>,
+      catBytes: localPack.catBytes.buffer.slice(0),
+      bankBytes: localPack.bankBytes.buffer.slice(0),
+      spatialBytes: goodSpatial.buffer.slice(0),
+      boostLines: [],
+    });
+    const okReg = await w.waitFor((m) => "requestId" in m && m.requestId === 24 && m.type !== "progress");
+    expect(okReg.type).toBe("packRegistered");
+    expect(mockState.spatialAttachedCount).toBe(2);
+
+    // Reject oversized spatial.bin above PACK_LIMITS.spatialBytes before hashing.
+    const oversizedSpatial = new ArrayBuffer(40 * 1024 * 1024 + 1);
+    w.send({
+      type: "registerLocalPack",
+      requestId: 25,
+      sessionToken: 4,
+      manifestRaw: localPack.manifest as unknown as Record<string, unknown>,
+      catBytes: localPack.catBytes.buffer.slice(0),
+      bankBytes: localPack.bankBytes.buffer.slice(0),
+      spatialBytes: oversizedSpatial,
+      boostLines: [],
+    });
+    const overReg = await w.waitFor((m) => "requestId" in m && m.requestId === 25 && m.type !== "progress");
+    expect(overReg.type).toBe("error");
+    if (overReg.type === "error") {
+      expect(overReg.message).toMatch(/exceeds .* cap/i);
+    }
   });
 });

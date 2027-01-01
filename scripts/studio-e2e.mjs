@@ -818,6 +818,54 @@ async function run() {
             "cursor reset after pointer leaves live video stage",
             5_000,
           );
+
+          // Verify Level 2 play-by-play controls, layout selector, and canonical TableEventV2 JSONL export on real weights.
+          const l2Check = await evalJs(`(async () => {
+            const controls = document.getElementById("timeline-controls");
+            const pbpBtn = document.getElementById("btn-timeline-playbyplay");
+            const layoutSel = document.getElementById("table-layout-select");
+            const jsonlBtn = document.getElementById("btn-export-jsonl");
+            const controlsHidden = controls.hidden;
+            pbpBtn.click();
+            layoutSel.value = "2p_lr";
+            layoutSel.dispatchEvent(new Event("change", { bubbles: true }));
+            await new Promise((r) => setTimeout(r, 150));
+            const pbpRows = document.querySelectorAll("#playbyplay-list > li").length;
+            const pbpCount = Number(document.getElementById("playbyplay-count").textContent || "0");
+            const pbpEmptyHidden = document.getElementById("playbyplay-empty").hidden;
+            let exportedPromise = Promise.resolve("");
+            const origCreate = URL.createObjectURL.bind(URL);
+            URL.createObjectURL = (blob) => {
+              if (blob instanceof Blob && typeof blob.text === "function") {
+                exportedPromise = blob.text();
+              }
+              return origCreate(blob);
+            };
+            try {
+              jsonlBtn.click();
+            } finally {
+              URL.createObjectURL = origCreate;
+            }
+            const exportedText = await exportedPromise;
+            document.getElementById("btn-timeline-appearances").click();
+            return {
+              controlsHidden,
+              pbpRows,
+              pbpCount,
+              pbpEmptyHidden,
+              jsonlHidden: jsonlBtn.hidden,
+              jsonlDisabled: jsonlBtn.disabled,
+              exportedText,
+            };
+          })()`);
+          assert(l2Check.controlsHidden === false, "Timeline play-by-play controls must be visible in live video mode");
+          assert(l2Check.pbpCount === l2Check.pbpRows, `Play-by-play badge count (${l2Check.pbpCount}) must match rendered rows (${l2Check.pbpRows})`);
+          assert(l2Check.pbpEmptyHidden === (l2Check.pbpRows > 0), `playbyplay-empty hidden state must match rendered rows: ${JSON.stringify(l2Check)}`);
+          assert(l2Check.jsonlHidden === false && l2Check.jsonlDisabled === false, `Events JSONL export must be enabled in live video mode: ${JSON.stringify(l2Check)}`);
+          assert(l2Check.exportedText.trim().length > 0, "Events JSONL export produced empty payload");
+          const jsonlLines = l2Check.exportedText.trimEnd().split("\n").map((line) => JSON.parse(line));
+          assert(jsonlLines.every((ev) => ev.schemaVersion === 2 && typeof ev.kind === "string"), "Every exported JSONL line must be a valid TableEventV2 record");
+          assert(jsonlLines.some((ev) => ev.kind === "table.layout" && ev.payload?.layout?.layout === "2p_lr"), "Exported JSONL must include the selected 2p_lr table.layout event");
         }
 
         // Run a 3s main-thread event-loop lag probe while clip plays and worker runs inference.
@@ -863,6 +911,8 @@ async function run() {
           "empty dropzone and What you get restored",
           5_000,
         );
+        const postClearDecklistRows = await evalJs(`document.querySelectorAll("#decklist-list > li").length`);
+        assert(postClearDecklistRows === 0, `Expected #decklist-list cleared after stopping media, got ${postClearDecklistRows} rows`);
         const postClearCursor = await evalJs(`getComputedStyle(document.getElementById("analyze-media-wrap")).cursor`);
         assert(postClearCursor === "auto", `media wrap cursor after switch must be auto, got ${postClearCursor}`);
         videoVerified = true;
@@ -985,7 +1035,24 @@ async function run() {
                     appearances: [{ cardId: "CARD-1", name: "Card One", tFirstSec: 1.5, tLastSec: 2.0, sightings: 3, bestScore: 0.61, box: { x: 0.08, y: 0.14, width: 0.31, height: 0.55 }, boxes: [], active: true }],
                     analyzeMs: 12,
                     boost: { totalLines: 0, matchedLines: 0, boostedCount: 0 },
+                    tableSessionId: "studio-mock-1",
+                    tableLayout: "unset",
+                    newTableEvents: this.__sentTableInit ? [] : ((this.__sentTableInit = true), [
+                      { schemaVersion: 2, sessionId: "studio-mock-1", epoch: 1, seq: 1, frame: 0, tMs: 0, kind: "table.layout", payload: { layout: { layout: "unset" } } },
+                      { schemaVersion: 2, sessionId: "studio-mock-1", epoch: 1, seq: 2, frame: 1, tMs: 1500, kind: "card.entered", payload: { instanceId: "1:1", cardId: "CARD-1", name: "Card One", identity: "Card One", seat: null } },
+                    ]),
+                    layoutSuggestion: null,
                   } }), 15);
+                } else if (msg.type === "setTableLayout") {
+                  setTimeout(() => this.emit("message", { data: {
+                    type: "tableLayoutResult",
+                    requestId: msg.requestId,
+                    sessionToken: msg.sessionToken,
+                    layout: msg.layout,
+                    tableSessionId: "studio-mock-1",
+                    newTableEvents: [{ schemaVersion: 2, sessionId: "studio-mock-1", epoch: 2, seq: 3, frame: 1, tMs: 1500, kind: "table.layout", payload: { layout: { layout: msg.layout } } }],
+                    layoutSuggestion: null,
+                  } }), 10);
                 }
               }
               terminate() { this.terminated = true; }
@@ -1492,6 +1559,8 @@ async function run() {
                     displayName: "Demo",
                     cardCount: 1,
                     bankSize: 16,
+                    spatialSize: 1024,
+                    fileCount: 4,
                     sha256: "abcdef0123456789",
                     metadata: {
                       key: "built",
@@ -1512,6 +1581,7 @@ async function run() {
                     requestId: m.requestId,
                     packId: "demo",
                     manifestUrl: m.baseUrl.replace(/\\/+$/, "") + "/tabletopcv-pack.json",
+                    fileCount: 4,
                     zipBytes: new ArrayBuffer(8),
                   } });
                 }, 15);
@@ -1615,6 +1685,14 @@ async function run() {
         "upload command snippet shown after hosted zip export",
         5_000,
       );
+      const spatialCopyCheck = await bEval(`({
+        spatialRowHidden: document.getElementById("receipt-spatial-row").hidden,
+        spatialSizeText: document.getElementById("receipt-spatial-size").textContent || "",
+        hostHint: document.getElementById("pack-host-hint").textContent || "",
+        hostStep: document.getElementById("pack-host-step-upload").textContent || "",
+      })`);
+      assert(spatialCopyCheck.spatialRowHidden === false && spatialCopyCheck.spatialSizeText.startsWith("Included ("), `Expected spatial index receipt row, got ${JSON.stringify(spatialCopyCheck)}`);
+      assert(spatialCopyCheck.hostHint.includes("4 files") && spatialCopyCheck.hostStep.includes("spatial.bin"), `Expected 4-file Share Online copy, got ${JSON.stringify(spatialCopyCheck)}`);
       const cmdText = await bEval(`document.getElementById("pack-host-cmd").textContent || ""`);
       assert(cmdText.includes("hf upload --repo-type dataset 'you/demo-pack' 'demo-hosted-pack'"), `Unexpected HF command snippet: ${cmdText}`);
       const afterCrash = await bEval(`(() => {
@@ -1633,6 +1711,104 @@ async function run() {
       assert(afterCrash.hostedDisabled === true, "Worker crash must disable hosted zip button");
       assert(afterCrash.errText.includes("restarted"), `Expected worker restart notice, got: ${afterCrash.errText}`);
       await cdp.send("Target.closeTarget", { targetId: builtTargetId }).catch(() => undefined);
+
+      // Under real weights, run an end-to-end single-pass browser spatial.bin pack build + 4-file hosted ZIP export.
+      if (weights) {
+        const { targetId: realBuildTargetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
+        const { sessionId: rbSid } = await cdp.send("Target.attachToTarget", { targetId: realBuildTargetId, flatten: true });
+        const rbEval = async (expression, awaitPromise = true) => {
+          const res = await cdp.send("Runtime.evaluate", { expression, awaitPromise, returnByValue: true }, rbSid);
+          if (res.exceptionDetails) {
+            throw new Error(`Real-weights spatial build eval error: ${res.exceptionDetails.exception?.description ?? res.exceptionDetails.text}`);
+          }
+          return res.result?.value;
+        };
+        await cdp.send("Page.enable", {}, rbSid);
+        await cdp.send("Page.navigate", { url: `${origin}/studio/#build` }, rbSid);
+        await waitFor(
+          () => rbEval(`document.readyState === "complete" && Boolean(document.getElementById("card-files-input"))`),
+          "real-weights build tab ready",
+          10_000,
+        );
+        await rbEval(`(async () => {
+          const makeCardFile = async (name, bg, fg) => {
+            const c = document.createElement("canvas");
+            c.width = 128;
+            c.height = 180;
+            const ctx = c.getContext("2d");
+            ctx.fillStyle = bg;
+            ctx.fillRect(0, 0, 128, 180);
+            ctx.fillStyle = fg;
+            ctx.fillRect(20, 24, 88, 96);
+            const blob = await new Promise((resolve) => c.toBlob(resolve, "image/png"));
+            return new File([blob], name, { type: "image/png" });
+          };
+          const dt = new DataTransfer();
+          dt.items.add(await makeCardFile("alpha_001.png", "#231942", "#C4B5FD"));
+          dt.items.add(await makeCardFile("beta_002.png", "#1B1A26", "#5CE1E6"));
+          const inp = document.getElementById("card-files-input");
+          inp.files = dt.files;
+          inp.dispatchEvent(new Event("change", { bubbles: true }));
+          document.getElementById("pack-display-name").value = "Real Spatial Test";
+          document.getElementById("pack-short-name").value = "RealSpatial";
+          document.getElementById("btn-build-pack").click();
+        })()`);
+        await waitFor(
+          () => rbEval(`!document.getElementById("build-receipt").hidden || !document.getElementById("build-error").hidden`),
+          "real-weights single-pass spatial pack build finished",
+          90_000,
+          250,
+        );
+        const realBuildCheck = await rbEval(`(async () => {
+          const err = document.getElementById("build-error").textContent || "";
+          const spatialHidden = document.getElementById("receipt-spatial-row").hidden;
+          const spatialText = document.getElementById("receipt-spatial-size").textContent || "";
+          const capturedBlobs = [];
+          const origCreate = URL.createObjectURL.bind(URL);
+          URL.createObjectURL = (blob) => {
+            if (blob instanceof Blob) capturedBlobs.push(blob);
+            return origCreate(blob);
+          };
+          try {
+            document.getElementById("btn-download-zip").click();
+            const disclosure = document.getElementById("host-pack-disclosure");
+            disclosure.open = true;
+            const urlInput = document.getElementById("pack-host-url");
+            urlInput.value = "https://you.github.io/real-spatial-test/";
+            urlInput.dispatchEvent(new Event("input", { bubbles: true }));
+            document.getElementById("btn-download-hosted-zip").click();
+            const deadline = Date.now() + 8000;
+            while (Date.now() < deadline && (capturedBlobs.length < 2 || document.getElementById("pack-host-result").hidden)) {
+              await new Promise((r) => setTimeout(r, 80));
+            }
+          } finally {
+            URL.createObjectURL = origCreate;
+          }
+          const localBytes = capturedBlobs[0] ? new Uint8Array(await capturedBlobs[0].arrayBuffer()) : new Uint8Array();
+          const hostedBytes = capturedBlobs[1] ? new Uint8Array(await capturedBlobs[1].arrayBuffer()) : new Uint8Array();
+          const dec = new TextDecoder("latin1");
+          const localStr = dec.decode(localBytes);
+          const hostedStr = dec.decode(hostedBytes);
+          const cmdText = document.getElementById("pack-host-cmd").textContent || "";
+          return {
+            err,
+            spatialHidden,
+            spatialText,
+            localHasSpatialName: localStr.includes("spatial.bin"),
+            localHasCvspatV2: localStr.includes("CVSPAT\\x00\\x02"),
+            hostedHasSpatialName: hostedStr.includes("spatial.bin"),
+            hostedHasSpatialUrl: hostedStr.includes("https://you.github.io/real-spatial-test/spatial.bin"),
+            hostedHasCvspatV2: hostedStr.includes("CVSPAT\\x00\\x02"),
+            cmdText,
+          };
+        })()`);
+        assert(realBuildCheck.err === "", `Real-weights spatial pack build failed: ${realBuildCheck.err}`);
+        assert(realBuildCheck.spatialHidden === false && realBuildCheck.spatialText.startsWith("Included ("), `Expected real spatial index in receipt, got ${JSON.stringify(realBuildCheck)}`);
+        assert(realBuildCheck.localHasSpatialName && realBuildCheck.localHasCvspatV2, `Local ZIP must include CVSPAT v2 spatial.bin: ${JSON.stringify(realBuildCheck)}`);
+        assert(realBuildCheck.hostedHasSpatialName && realBuildCheck.hostedHasSpatialUrl && realBuildCheck.hostedHasCvspatV2, `Hosted ZIP must include CVSPAT v2 spatial.bin and spatialUrl: ${JSON.stringify(realBuildCheck)}`);
+        assert(realBuildCheck.cmdText.includes("spatial.bin"), `Generic HTTPS snippet must list spatial.bin: ${realBuildCheck.cmdText}`);
+        await cdp.send("Target.closeTarget", { targetId: realBuildTargetId }).catch(() => undefined);
+      }
 
       const { targetId: camTargetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
       const { sessionId: camSid } = await cdp.send("Target.attachToTarget", { targetId: camTargetId, flatten: true });

@@ -11,9 +11,11 @@ import {
   type Quad,
   resolvePackCardArtUrl,
 } from "@tabletopcv/core";
+import type { LayoutSuggestion, TableEventV2 } from "@tabletopcv/core/experimental";
 import { PACK_LIMITS } from "@tabletopcv/core/internal";
 import {
   adaptiveLoopDelayMs,
+  appendBoundedTableEvents,
   applyCorrectionsToAppearances,
   applyCorrectionsToBoxes,
   applyCsvCatalogToCards,
@@ -30,7 +32,9 @@ import {
   findReplayFrameAtTime,
   formatBytes,
   formatCardListText,
+  formatPlayByPlayRows,
   formatShortTime,
+  formatTableEventsJsonl,
   formatTimestamp,
   formatYoutubeTimestamps,
   type GenericCatalogCard,
@@ -38,6 +42,7 @@ import {
   groupTimelineEntries,
   hitTestStageBoxes,
   isCustomCardId,
+  isStudioTableLayout,
   LIVE_ANALYSIS_WIDTH,
   makeCustomCardId,
   MAX_IMPORTED_CORRECTIONS_BYTES,
@@ -46,6 +51,7 @@ import {
   parseDecklistBoostLines,
   parseImportedCorrectionsJson,
   parseSampleReplay,
+  type PlayByPlayRow,
   previewArtTemplateForPack,
   reconcileSelectedBoxIndex,
   SAFE_CARD_ID_RE,
@@ -58,6 +64,7 @@ import {
   shareLinkForHostedBaseUrl,
   slugifyPackId,
   STILL_ANALYSIS_WIDTH,
+  STUDIO_TABLE_LAYOUT_LABELS,
   summarizeCorrections,
 } from "./studio-helpers.js";
 import type {
@@ -68,6 +75,7 @@ import type {
   EngineTarget,
   MainToWorkerMessage,
   RemoteGameKey,
+  StudioTableLayout,
   WorkerStageBox,
   WorkerToMainMessage,
 } from "./studio-protocol.js";
@@ -292,8 +300,19 @@ const cardFixHint = byId<HTMLParagraphElement>("card-fix-hint");
 const cardFixResults = byId<HTMLUListElement>("card-fix-results");
 const btnDismissCard = byId<HTMLButtonElement>("btn-dismiss-card");
 const btnFixCancel = byId<HTMLButtonElement>("btn-fix-cancel");
+const timelineControls = byId<HTMLDivElement>("timeline-controls");
+const btnTimelineAppearances = byId<HTMLButtonElement>("btn-timeline-appearances");
+const btnTimelinePlaybyplay = byId<HTMLButtonElement>("btn-timeline-playbyplay");
+const playbyplayCountEl = byId<HTMLElement>("playbyplay-count");
+const tableLayoutSelect = byId<HTMLSelectElement>("table-layout-select");
+const layoutSuggestionBar = byId<HTMLDivElement>("layout-suggestion-bar");
+const layoutSuggestionText = byId<HTMLSpanElement>("layout-suggestion-text");
+const btnApplyLayoutSuggestion = byId<HTMLButtonElement>("btn-apply-layout-suggestion");
+const btnDismissLayoutSuggestion = byId<HTMLButtonElement>("btn-dismiss-layout-suggestion");
 const timelineEmpty = byId<HTMLParagraphElement>("timeline-empty");
 const timelineList = byId<HTMLOListElement>("timeline-list");
+const playbyplayEmpty = byId<HTMLParagraphElement>("playbyplay-empty");
+const playbyplayList = byId<HTMLOListElement>("playbyplay-list");
 const decklistEmpty = byId<HTMLParagraphElement>("decklist-empty");
 const decklistList = byId<HTMLOListElement>("decklist-list");
 const detectedEmpty = byId<HTMLParagraphElement>("detected-empty");
@@ -307,6 +326,7 @@ const btnCopyPrimary = byId<HTMLButtonElement>("btn-copy-primary");
 const btnCopyPrimaryLabel = byId<HTMLSpanElement>("btn-copy-primary-label");
 const btnExportCsv = byId<HTMLButtonElement>("btn-export-csv");
 const btnExportJson = byId<HTMLButtonElement>("btn-export-json");
+const btnExportJsonl = byId<HTMLButtonElement>("btn-export-jsonl");
 const btnImportFixes = byId<HTMLButtonElement>("btn-import-fixes");
 const fixesJsonInput = byId<HTMLInputElement>("fixes-json-input");
 const exportNote = byId<HTMLParagraphElement>("export-note");
@@ -336,11 +356,15 @@ const buildReceipt = byId<HTMLDivElement>("build-receipt");
 const receiptPackId = byId<HTMLElement>("receipt-pack-id");
 const receiptCardCount = byId<HTMLElement>("receipt-card-count");
 const receiptBankSize = byId<HTMLElement>("receipt-bank-size");
+const receiptSpatialRow = byId<HTMLDivElement>("receipt-spatial-row");
+const receiptSpatialSize = byId<HTMLElement>("receipt-spatial-size");
 const receiptSha = byId<HTMLElement>("receipt-sha");
 const btnTestAnalyze = byId<HTMLButtonElement>("btn-test-analyze");
 const btnDownloadZip = byId<HTMLButtonElement>("btn-download-zip");
 const hostPackDisclosure = byId<HTMLDetailsElement>("host-pack-disclosure");
+const packHostHint = byId<HTMLParagraphElement>("pack-host-hint");
 const packHostUrl = byId<HTMLInputElement>("pack-host-url");
+const packHostStepUpload = byId<HTMLLIElement>("pack-host-step-upload");
 const packHostArtTemplate = byId<HTMLInputElement>("pack-host-art-template");
 const packHostArtChips = byId<HTMLDivElement>("pack-host-art-chips");
 const packHostArtPreview = byId<HTMLDivElement>("pack-host-art-preview");
@@ -374,6 +398,7 @@ let modelsLoadedOnce = false;
 let hasBuiltPack = false;
 let lastBuiltZipBytes: ArrayBuffer | null = null;
 let lastBuiltPackId = "";
+let lastBuiltHasSpatial = false;
 let lastBuiltSampleCards: PackSampleCard[] = [];
 let artPreviewSampleIndex = 0;
 let activeBuildToken = 0;
@@ -384,10 +409,19 @@ let buildDecodeDeadline = 0;
 type SourceMode = "sample" | "upload" | "webcam";
 type MediaMode = "none" | "recorded-clip" | "sample-photo" | "image" | "video" | "webcam";
 type ResultTab = "timeline" | "decklist" | "onscreen";
+type TimelineViewMode = "appearances" | "playbyplay";
 
 let sourceMode: SourceMode = "sample";
 let mediaMode: MediaMode = "none";
 let activeResultTab: ResultTab = "timeline";
+let timelineViewMode: TimelineViewMode = "appearances";
+let selectedTableLayout: StudioTableLayout = "unset";
+let activeTableSessionId: string | null = null;
+let rawTableEvents: TableEventV2[] = [];
+const MAX_STUDIO_TABLE_EVENTS = 5000;
+let activeLayoutSuggestion: LayoutSuggestion | null = null;
+let dismissedLayoutSuggestion: LayoutSuggestion["layout"] | null = null;
+let lastPlayByPlaySignature = "";
 let lastRealGameValue = "riftbound";
 let activeSampleGames = new Map<RemoteGameKey, SampleGameEntry>();
 let sampleReplayCache = new Map<RemoteGameKey, SampleReplayData>();
@@ -855,6 +889,59 @@ function isPhotoMode(): boolean {
   return mediaMode === "sample-photo" || mediaMode === "image";
 }
 
+function isLiveMovingMode(): boolean {
+  return mediaMode === "video" || mediaMode === "webcam";
+}
+
+function syncTimelineModeUi(): void {
+  const liveMoving = isLiveMovingMode();
+  timelineControls.hidden = !liveMoving;
+  if (!liveMoving && timelineViewMode !== "appearances") {
+    timelineViewMode = "appearances";
+  }
+  const showPlayByPlay = liveMoving && timelineViewMode === "playbyplay";
+  btnTimelineAppearances.setAttribute("aria-pressed", String(!showPlayByPlay));
+  btnTimelinePlaybyplay.setAttribute("aria-pressed", String(showPlayByPlay));
+
+  if (showPlayByPlay) {
+    timelineEmpty.hidden = true;
+    timelineList.hidden = true;
+    const hasRows = playbyplayList.childElementCount > 0;
+    playbyplayEmpty.hidden = hasRows;
+    playbyplayList.hidden = !hasRows;
+  } else {
+    playbyplayEmpty.hidden = true;
+    playbyplayList.hidden = true;
+    const hasAppearances = lastAppearances.length > 0;
+    timelineEmpty.hidden = hasAppearances;
+    timelineList.hidden = !hasAppearances;
+  }
+
+  renderLayoutSuggestionBar();
+}
+
+function setTimelineViewMode(mode: TimelineViewMode): void {
+  timelineViewMode = isLiveMovingMode() ? mode : "appearances";
+  syncTimelineModeUi();
+}
+
+function renderLayoutSuggestionBar(): void {
+  const liveMoving = isLiveMovingMode();
+  if (
+    !liveMoving ||
+    selectedTableLayout !== "unset" ||
+    !activeLayoutSuggestion ||
+    dismissedLayoutSuggestion === activeLayoutSuggestion.layout
+  ) {
+    layoutSuggestionBar.hidden = true;
+    return;
+  }
+  const label = STUDIO_TABLE_LAYOUT_LABELS[activeLayoutSuggestion.layout];
+  const pct = Math.round(activeLayoutSuggestion.overallPurity * 100);
+  layoutSuggestionText.textContent = `Looks like ${label} (${pct}% match)`;
+  layoutSuggestionBar.hidden = false;
+}
+
 function syncResultChromeForMedia(): void {
   const photo = isPhotoMode();
   tabTimeline.hidden = photo;
@@ -868,6 +955,8 @@ function syncResultChromeForMedia(): void {
   }
 
   btnCopyPrimaryLabel.textContent = photo ? "Copy card list" : "Copy YouTube timestamps";
+  btnExportJsonl.hidden = !isLiveMovingMode();
+  syncTimelineModeUi();
   updateExportButtonState();
 }
 
@@ -947,6 +1036,16 @@ function handleWorkerFailure(worker: Worker, message: string): void {
   webcamEngineReady = false;
   buildFiles = [];
   activeHostedRequestId = null;
+  activeTableSessionId = null;
+  rawTableEvents = [];
+  activeLayoutSuggestion = null;
+  dismissedLayoutSuggestion = null;
+  lastPlayByPlaySignature = "";
+  playbyplayCountEl.textContent = "0";
+  playbyplayList.replaceChildren();
+  layoutSuggestionBar.hidden = true;
+  syncTimelineModeUi();
+  updateExportButtonState();
   stopLoop();
   hideStageLoading();
   rejectPendingRequests(new Error(message));
@@ -959,6 +1058,7 @@ function handleWorkerFailure(worker: Worker, message: string): void {
   // Clear in-memory pack UI whenever the worker dies so no button calls an empty replacement worker.
   if (hadBuiltPack || !optBuiltPack.hidden || !buildReceipt.hidden) {
     hasBuiltPack = false;
+    lastBuiltHasSpatial = false;
     lastBuiltSampleCards = [];
     artPreviewSampleIndex = 0;
     optBuiltPack.hidden = true;
@@ -968,6 +1068,8 @@ function handleWorkerFailure(worker: Worker, message: string): void {
       lastRealGameValue = "riftbound";
     }
     buildReceipt.hidden = true;
+    receiptSpatialRow.hidden = true;
+    updateHostedPackFileCopy(false);
     resetHostedPackUi(true, false);
     renderArtTemplateChips();
     updateArtTemplatePreview();
@@ -1071,6 +1173,8 @@ function handleWorkerMessage(msg: WorkerToMainMessage): void {
       hasBuiltPack = true;
       lastBuiltZipBytes = msg.zipBytes;
       lastBuiltPackId = msg.packId;
+      const spatialSize = typeof msg.spatialSize === "number" && msg.spatialSize > 0 ? msg.spatialSize : null;
+      lastBuiltHasSpatial = spatialSize !== null;
       const builtExtById = new Map(msg.metadata.externalIdsEntries);
       lastBuiltSampleCards = msg.metadata.namesEntries.map(([id, name]) => {
         const ext = builtExtById.get(id);
@@ -1079,16 +1183,27 @@ function handleWorkerMessage(msg: WorkerToMainMessage): void {
       artPreviewSampleIndex = 0;
       renderArtTemplateChips();
       updateArtTemplatePreview();
+      updateHostedPackFileCopy(lastBuiltHasSpatial);
       optBuiltPack.hidden = false;
       optBuiltPack.textContent = `${msg.displayName} (in memory)`;
       receiptPackId.textContent = msg.packId;
       receiptCardCount.textContent = String(msg.cardCount);
-      receiptBankSize.textContent = formatBytes(msg.bankSize);
+      receiptBankSize.textContent = formatBytes(msg.bankSize + (spatialSize ?? 0));
+      if (spatialSize !== null) {
+        receiptSpatialSize.textContent = `Included (${formatBytes(spatialSize)})`;
+        receiptSpatialRow.hidden = false;
+      } else {
+        receiptSpatialSize.textContent = "-";
+        receiptSpatialRow.hidden = true;
+      }
       receiptSha.textContent = msg.sha256.slice(0, 12);
       btnTestAnalyze.disabled = false;
       btnDownloadHostedZip.disabled = false;
       buildReceipt.hidden = false;
-      buildProgressText.textContent = `Done: ${msg.cardCount} cards verified locally.`;
+      buildProgressText.textContent =
+        spatialSize !== null
+          ? `Done: ${msg.cardCount} cards + spatial index verified locally.`
+          : `Done: ${msg.cardCount} cards verified locally.`;
       if (gameSelect.value === "built") applyEngineMetadata(msg.metadata);
     }
     pendingRequests.delete(msg.requestId);
@@ -1522,13 +1637,18 @@ localPackInput.addEventListener("change", () => {
       : "catalog.json";
     const banksRaw = Array.isArray(manifestRaw.banks) ? manifestRaw.banks : [];
     const bankCandidates = banksRaw
-      .map((b) => (b && typeof b === "object" ? (b as { path?: unknown; modelProfile?: unknown }) : null))
-      .filter((b): b is { path?: unknown; modelProfile?: unknown } => b !== null);
+      .map((b) =>
+        b && typeof b === "object"
+          ? (b as { path?: unknown; modelProfile?: unknown; spatialPath?: unknown })
+          : null,
+      )
+      .filter((b): b is { path?: unknown; modelProfile?: unknown; spatialPath?: unknown } => b !== null);
     const chosenBank =
       bankCandidates.find((b) => b.modelProfile === "universal-v0.24") ??
       bankCandidates.find((b) => b.modelProfile === "universal-v0.20") ??
       bankCandidates[0];
     const bankPath = typeof chosenBank?.path === "string" ? chosenBank.path : "bank.bin";
+    const spatialPath = typeof chosenBank?.spatialPath === "string" ? chosenBank.spatialPath : "spatial.bin";
     const catFile = byName.get(catPath);
     const bankFile = byName.get(bankPath);
     if (!catFile || !bankFile) throw new Error(`Folder must contain ${catPath} and ${bankPath}.`);
@@ -1538,8 +1658,19 @@ localPackInput.addEventListener("change", () => {
     if (bankFile.size > PACK_LIMITS.bankBytes) {
       throw new Error(`${bankPath} exceeds ${formatBytes(PACK_LIMITS.bankBytes)} cap.`);
     }
+    const spatialFile = byName.get(spatialPath);
+    if (spatialFile && spatialFile.size > PACK_LIMITS.spatialBytes) {
+      throw new Error(`${spatialPath} exceeds ${formatBytes(PACK_LIMITS.spatialBytes)} cap.`);
+    }
+    const loadSpatialBuf = spatialFile
+      ? spatialFile.arrayBuffer()
+      : Promise.resolve<ArrayBuffer | undefined>(undefined);
 
-    const [catBytes, bankBytes] = await Promise.all([catFile.arrayBuffer(), bankFile.arrayBuffer()]);
+    const [catBytes, bankBytes, spatialBytes] = await Promise.all([
+      catFile.arrayBuffer(),
+      bankFile.arrayBuffer(),
+      loadSpatialBuf,
+    ]);
     if (engineLoadToken !== startToken) return;
     stopMedia();
     engineLoadToken += 1;
@@ -1551,6 +1682,8 @@ localPackInput.addEventListener("change", () => {
       "Verifying pack...",
       25,
     );
+    const transfer: Transferable[] = [catBytes, bankBytes];
+    if (spatialBytes) transfer.push(spatialBytes);
     const reply = await sendWorkerRequest<WorkerToMainMessage>(
       {
         type: "registerLocalPack",
@@ -1559,9 +1692,10 @@ localPackInput.addEventListener("change", () => {
         manifestRaw,
         catBytes,
         bankBytes,
+        ...(spatialBytes ? { spatialBytes } : {}),
         boostLines: boostRawLines,
       },
-      [catBytes, bankBytes],
+      transfer,
       (message, loadedBytes, totalBytes) => {
         if (token === engineLoadToken) updateStageLoadingProgress(message, loadedBytes, totalBytes);
       },
@@ -2197,11 +2331,16 @@ function reapplyCardCorrections(opts?: {
   }
   renderDetectedStageList(lastStageBoxes);
 
-  // Re-apply to timeline, decklist, scrubber ticks, and exports.
+  // Re-apply to timeline, play-by-play, decklist, scrubber ticks, and exports.
   lastTimelineSignature = "";
+  lastPlayByPlaySignature = "";
   if (lastRawAppearances.length > 0) {
     renderTimeline(lastRawAppearances);
-  } else {
+  }
+  if (rawTableEvents.length > 0) {
+    renderPlayByPlay();
+  }
+  if (lastRawAppearances.length === 0 && rawTableEvents.length === 0) {
     updateExportButtonState();
   }
 
@@ -2478,12 +2617,14 @@ function updateExportButtonState(): void {
     btnCopyPrimary.disabled = !hasCards;
     btnExportCsv.disabled = !hasCards;
     btnExportJson.disabled = !hasCards;
+    btnExportJsonl.disabled = true;
     return;
   }
   const hasItems = lastAppearances.length > 0;
   btnCopyPrimary.disabled = !hasItems;
   btnExportCsv.disabled = !hasItems;
   btnExportJson.disabled = !hasItems;
+  btnExportJsonl.disabled = !isLiveMovingMode() || rawTableEvents.length === 0;
 }
 
 function renderDetectedStageList(boxes: readonly StageBox[]): void {
@@ -2615,21 +2756,204 @@ function seekToAppearance(app: CardAppearance, rawCardId?: string): void {
 
 function resetTimelineUi(): void {
   lastTimelineSignature = "";
+  lastPlayByPlaySignature = "";
   lastRawAppearances = [];
   lastAppearances = [];
+  activeTableSessionId = null;
+  rawTableEvents = [];
+  activeLayoutSuggestion = null;
+  dismissedLayoutSuggestion = null;
   lastStateByCardId.clear();
   decklistCountEl.textContent = "0";
+  playbyplayCountEl.textContent = "0";
   timelineList.replaceChildren();
   timelineList.hidden = true;
   timelineEmpty.hidden = false;
   decklistList.replaceChildren();
   decklistList.hidden = true;
   decklistEmpty.hidden = false;
+  playbyplayList.replaceChildren();
+  playbyplayList.hidden = true;
+  playbyplayEmpty.hidden = true;
+  layoutSuggestionBar.hidden = true;
   stageTicks.replaceChildren();
   exportNote.hidden = true;
   seekHighlight = null;
+  syncTimelineModeUi();
   updateExportButtonState();
 }
+
+function appendTableEvents(tableSessionId: string, incoming: readonly TableEventV2[]): void {
+  if (activeTableSessionId !== tableSessionId) {
+    activeTableSessionId = tableSessionId;
+    rawTableEvents = [];
+    lastPlayByPlaySignature = "";
+  }
+  if (incoming.length === 0) return;
+  rawTableEvents = appendBoundedTableEvents(rawTableEvents, incoming, MAX_STUDIO_TABLE_EVENTS);
+  renderPlayByPlay();
+  updateExportButtonState();
+}
+
+function seekToPlayByPlayRow(row: PlayByPlayRow): void {
+  if (row.cardId) {
+    const effectiveRawId = row.rawCardId ?? row.cardId;
+    const state: "lock" | "rot" | "hold" =
+      row.badgeState === "hold" ? "hold" : row.badgeState === "rot" ? "rot" : "lock";
+    showSelectedCardInfo({
+      name: row.title,
+      cardId: row.cardId,
+      rawCardId: effectiveRawId,
+      metaLine: `${displayCardIdLabel(row.cardId)} · ${formatShortTime(row.tSec)}`,
+      state,
+      corrected: row.fixed,
+    });
+  }
+
+  if (mediaMode === "video") {
+    lastRawStageBoxes = [];
+    lastSourceStageBoxes = [];
+    lastStageBoxes = [];
+    lastHandPolys = [];
+    hoveredBoxIdx = null;
+    selectedBoxIdx = null;
+    resetStageCursor();
+    hoverPill.hidden = true;
+    seekHighlight = row.box && row.cardId
+      ? { box: row.box, cardId: row.cardId, name: row.title, tSec: row.tSec }
+      : null;
+    try {
+      analyzeVideo.currentTime = Math.max(0, row.tSec);
+    } catch {
+      // Ignore seek errors before video metadata is ready.
+    }
+    const w = analyzeVideo.videoWidth || lastStageFrameSize?.width || 1280;
+    const h = analyzeVideo.videoHeight || lastStageFrameSize?.height || 720;
+    drawStageBoxes([], w, h);
+    syncTransportUi();
+    announce(`Jumped to ${row.title} at ${formatShortTime(row.tSec)}.`);
+  }
+}
+
+function renderPlayByPlay(): void {
+  const corrSig = [...cardCorrections.entries()]
+    .map(([k, v]) => (v.kind === "replace" ? `${k}>${v.targetCardId}:${v.targetName}` : `${k}!`))
+    .sort()
+    .join(",");
+  const lastSeq = rawTableEvents.length > 0 ? rawTableEvents[rawTableEvents.length - 1]!.seq : 0;
+  const sig = `${activeTableSessionId ?? ""}#${rawTableEvents.length}#${lastSeq}#${corrSig}`;
+  if (sig === lastPlayByPlaySignature) return;
+  lastPlayByPlaySignature = sig;
+
+  const rows = formatPlayByPlayRows(rawTableEvents, cardCorrections);
+  playbyplayCountEl.textContent = String(rows.length);
+  playbyplayList.replaceChildren();
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    const li = document.createElement("li");
+    li.dataset.tSec = row.tSec.toFixed(2);
+    li.dataset.eventKind = row.kind;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "studio-row-btn";
+    btn.addEventListener("click", () => {
+      seekToPlayByPlayRow(row);
+    });
+
+    const lead = document.createElement("span");
+    lead.className = "studio-row-lead";
+    lead.textContent = formatShortTime(row.tSec);
+
+    const main = document.createElement("div");
+    main.className = "studio-row-main";
+    const nameEl = document.createElement("span");
+    nameEl.className = "studio-row-name";
+    nameEl.textContent = row.title;
+    const subEl = document.createElement("span");
+    subEl.className = "studio-row-sub";
+    subEl.textContent = row.fixed ? `${row.subtitle} · fixed` : row.subtitle;
+    main.append(nameEl, subEl);
+
+    const tag = document.createElement("span");
+    tag.className = "studio-state-tag";
+    tag.dataset.state = row.fixed ? "fixed" : row.badgeState;
+    tag.textContent = row.badge;
+
+    btn.append(lead, main, tag);
+    li.append(btn);
+    playbyplayList.append(li);
+  }
+
+  syncTimelineModeUi();
+  updateCurrentTimelineHighlight(analyzeVideo.currentTime || 0);
+}
+
+function applyTableLayoutSelection(nextLayout: StudioTableLayout): void {
+  const prevLayout = selectedTableLayout;
+  selectedTableLayout = nextLayout;
+  tableLayoutSelect.value = nextLayout;
+  if (nextLayout === "unset") {
+    dismissedLayoutSuggestion = null;
+  } else {
+    activeLayoutSuggestion = null;
+  }
+  renderLayoutSuggestionBar();
+  announce(`Table seat layout set to ${STUDIO_TABLE_LAYOUT_LABELS[nextLayout]}.`);
+
+  if (!studioWorker) return;
+  const token = engineLoadToken;
+  void sendWorkerRequest<WorkerToMainMessage>({
+    type: "setTableLayout",
+    requestId: nextRequestId++,
+    sessionToken: token,
+    layout: nextLayout,
+  })
+    .then((reply) => {
+      if (token !== engineLoadToken || reply.type !== "tableLayoutResult") return;
+      if (reply.tableSessionId && reply.newTableEvents.length > 0) {
+        appendTableEvents(reply.tableSessionId, reply.newTableEvents);
+      }
+      if (selectedTableLayout === "unset") {
+        activeLayoutSuggestion = reply.layoutSuggestion;
+        renderLayoutSuggestionBar();
+      }
+    })
+    .catch((err) => {
+      if (token !== engineLoadToken || selectedTableLayout !== nextLayout) return;
+      selectedTableLayout = prevLayout;
+      tableLayoutSelect.value = prevLayout;
+      renderLayoutSuggestionBar();
+      const msg = err instanceof Error ? err.message : "Could not update table seat layout.";
+      showError(analyzeError, msg);
+      announce(msg);
+    });
+}
+
+btnTimelineAppearances.addEventListener("click", () => {
+  setTimelineViewMode("appearances");
+});
+
+btnTimelinePlaybyplay.addEventListener("click", () => {
+  setTimelineViewMode("playbyplay");
+});
+
+tableLayoutSelect.addEventListener("change", () => {
+  const val = tableLayoutSelect.value;
+  if (!isStudioTableLayout(val)) return;
+  applyTableLayoutSelection(val);
+});
+
+btnApplyLayoutSuggestion.addEventListener("click", () => {
+  if (!activeLayoutSuggestion) return;
+  applyTableLayoutSelection(activeLayoutSuggestion.layout);
+});
+
+btnDismissLayoutSuggestion.addEventListener("click", () => {
+  if (!activeLayoutSuggestion) return;
+  dismissedLayoutSuggestion = activeLayoutSuggestion.layout;
+  renderLayoutSuggestionBar();
+});
 
 function renderTimeline(rawAppearances: readonly CardAppearance[]): void {
   lastRawAppearances = rawAppearances;
@@ -2653,10 +2977,9 @@ function renderTimeline(rawAppearances: readonly CardAppearance[]): void {
   timelineList.replaceChildren();
   decklistList.replaceChildren();
   const hasItems = appearances.length > 0;
-  timelineEmpty.hidden = hasItems;
-  timelineList.hidden = !hasItems;
   decklistEmpty.hidden = hasItems;
   decklistList.hidden = !hasItems;
+  syncTimelineModeUi();
 
   for (const row of timelineRows) {
     const li = document.createElement("li");
@@ -2761,16 +3084,19 @@ function renderTimeline(rawAppearances: readonly CardAppearance[]): void {
 }
 
 function updateCurrentTimelineHighlight(tSec: number): void {
-  const items = Array.from(timelineList.children) as HTMLLIElement[];
-  if (items.length === 0) return;
-  let activeIdx = 0;
-  for (let i = 0; i < items.length; i += 1) {
-    const itemT = Number(items[i]!.dataset.tSec ?? "0");
-    if (itemT <= tSec + 0.15) activeIdx = i;
+  const lists = [timelineList, playbyplayList];
+  for (const listEl of lists) {
+    const items = Array.from(listEl.children) as HTMLLIElement[];
+    if (items.length === 0) continue;
+    let activeIdx = 0;
+    for (let i = 0; i < items.length; i += 1) {
+      const itemT = Number(items[i]!.dataset.tSec ?? "0");
+      if (itemT <= tSec + 0.15) activeIdx = i;
+    }
+    items.forEach((li, i) => {
+      li.dataset.current = String(i === activeIdx);
+    });
   }
-  items.forEach((li, i) => {
-    li.dataset.current = String(i === activeIdx);
-  });
 }
 
 // ---- Custom Video Transport & Native Range Scrubber --------------------------
@@ -3729,6 +4055,7 @@ async function analyzeVideoStep(
         rgba: frame.rgba,
         tSec,
         boostLines: boostRawLines,
+        tableLayout: selectedTableLayout,
       },
       [frame.rgba],
       (message, loadedBytes, totalBytes) => {
@@ -3784,6 +4111,13 @@ async function analyzeVideoStep(
       }
     }
     renderTimeline(reply.appearances);
+    if (typeof reply.tableSessionId === "string" && Array.isArray(reply.newTableEvents)) {
+      appendTableEvents(reply.tableSessionId, reply.newTableEvents);
+    }
+    if (selectedTableLayout === "unset") {
+      activeLayoutSuggestion = reply.layoutSuggestion ?? null;
+      renderLayoutSuggestionBar();
+    }
     return true;
   } catch (err) {
     if (token !== engineLoadToken || gameSelect.value !== choice || mediaMode !== modeAtStart) return true;
@@ -4237,6 +4571,16 @@ btnExportJson.addEventListener("click", () => {
   showExportNote("Downloaded replay JSON.");
 });
 
+btnExportJsonl.addEventListener("click", () => {
+  if (!isLiveMovingMode() || rawTableEvents.length === 0) return;
+  const jsonl = formatTableEventsJsonl(rawTableEvents, cardCorrections);
+  if (!jsonl) return;
+  downloadBlob(new Blob([jsonl], { type: "application/x-ndjson;charset=utf-8" }), "tabletopcv-events.jsonl");
+  setUnsavedCardFixes(false);
+  const lineCount = jsonl.trimEnd().split("\n").length;
+  showExportNote(`Downloaded ${lineCount} play-by-play event${lineCount === 1 ? "" : "s"} (JSONL).`);
+});
+
 btnImportFixes.addEventListener("click", () => {
   fixesJsonInput.click();
 });
@@ -4368,8 +4712,11 @@ function addImageFiles(files: readonly File[]): void {
     }
   }
   buildReceipt.hidden = true;
+  receiptSpatialRow.hidden = true;
+  lastBuiltHasSpatial = false;
   lastBuiltSampleCards = [];
   artPreviewSampleIndex = 0;
+  updateHostedPackFileCopy(false);
   resetHostedPackUi(true, true);
   renderArtTemplateChips();
   updateArtTemplatePreview();
@@ -4469,8 +4816,11 @@ btnBuildPack.addEventListener("click", () => {
 
   showError(buildError, null);
   buildReceipt.hidden = true;
+  receiptSpatialRow.hidden = true;
+  lastBuiltHasSpatial = false;
   lastBuiltSampleCards = [];
   artPreviewSampleIndex = 0;
+  updateHostedPackFileCopy(false);
   resetHostedPackUi(true, Boolean(lastBuiltPackId && packId !== lastBuiltPackId));
   renderArtTemplateChips();
   updateArtTemplatePreview();
@@ -4657,8 +5007,41 @@ function hideHostedResultBox(): void {
   clearCopyButtonTip(btnCopyHostCmd);
 }
 
-function updateHostedCommandSnippet(packId: string, manifestUrl: string): void {
-  const snippet = buildHostingCommandSnippets(packId, manifestUrl);
+function updateHostedPackFileCopy(hasSpatial: boolean): void {
+  const count = hasSpatial ? 4 : 3;
+  packHostHint.textContent = `Paste the public HTTPS folder URL where you will upload the ${count} files (for example, https://you.github.io/my-game-pack/).`;
+  const code = (text: string): HTMLElement => {
+    const el = document.createElement("code");
+    el.textContent = text;
+    return el;
+  };
+  if (hasSpatial) {
+    packHostStepUpload.replaceChildren(
+      "Unzip the download and upload ",
+      code("tabletopcv-pack.json"),
+      ", ",
+      code("catalog.json"),
+      ", ",
+      code("bank.bin"),
+      ", and ",
+      code("spatial.bin"),
+      " together into that public HTTPS folder (GitHub Pages or Hugging Face Datasets).",
+    );
+  } else {
+    packHostStepUpload.replaceChildren(
+      "Unzip the download and upload ",
+      code("tabletopcv-pack.json"),
+      ", ",
+      code("catalog.json"),
+      ", and ",
+      code("bank.bin"),
+      " together into that public HTTPS folder (GitHub Pages or Hugging Face Datasets).",
+    );
+  }
+}
+
+function updateHostedCommandSnippet(packId: string, manifestUrl: string, hasSpatial: boolean): void {
+  const snippet = buildHostingCommandSnippets(packId, manifestUrl, { hasSpatial });
   clearCopyButtonTip(btnCopyHostCmd);
   if (!snippet) {
     packHostCmdBox.hidden = true;
@@ -4814,11 +5197,13 @@ btnDownloadHostedZip.addEventListener("click", () => {
         new Blob([copy], { type: "application/zip" }),
         `${reply.packId || "tabletopcv"}-hosted-pack.zip`,
       );
+      const hasSpatial = reply.fileCount === 4;
+      updateHostedPackFileCopy(hasSpatial);
       updateHostedShareLinkPreview(reply.manifestUrl);
       packHostManifestUrl.textContent = reply.manifestUrl;
-      updateHostedCommandSnippet(reply.packId || lastBuiltPackId || "tabletopcv", reply.manifestUrl);
+      updateHostedCommandSnippet(reply.packId || lastBuiltPackId || "tabletopcv", reply.manifestUrl, hasSpatial);
       packHostResult.hidden = false;
-      announce("Hosted pack downloaded. Upload the 3 files, then share the pack URL.");
+      announce(`Hosted pack downloaded. Upload the ${reply.fileCount} files, then share the pack URL.`);
     } catch (err) {
       if (token !== hostedExportToken) return;
       hideHostedResultBox();
