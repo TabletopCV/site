@@ -14,7 +14,9 @@ import {
   applyJsonCatalogToCards,
   buildHostedPackShareUrl,
   buildHostedPackZipFromLocal,
+  buildHostingCommandSnippets,
   type CardCorrection,
+  collectPackExternalIdKeys,
   correctedDisplayKeys,
   createCappedAbortableFetch,
   csvCell,
@@ -33,10 +35,14 @@ import {
   isCustomCardId,
   isInVideoControlsBand,
   makeCustomCardId,
+  MAX_IMPORTED_CORRECTIONS_BYTES,
+  MAX_IMPORTED_CORRECTIONS_COUNT,
   MIN_LOOP_DELAY_MS,
   normalizeHostedPackBaseUrl,
   parseCsvRows,
   parseDecklistBoostLines,
+  parseImportedCorrectionsJson,
+  previewArtTemplateForPack,
   shareLinkForHostedBaseUrl,
   parseSampleReplay,
   reconcileSelectedBoxIndex,
@@ -1195,6 +1201,273 @@ describe("studio-helpers", () => {
       openAc.abort();
       await readPromise;
       expect(streamCancelled).toBe(true);
+    });
+  });
+
+  describe("art template helpers and hosting command snippets", () => {
+    it("collects sorted unique valid externalIds keys and excludes forbidden/invalid keys", () => {
+      const extWithProto = Object.assign(Object.create(null) as Record<string, string>, {
+        __proto__: "polluted",
+        constructor: "bad",
+        prototype: "bad",
+        "bad-key": "nope",
+        emptyVal: "",
+        tcgdexPath: "en/sv1/1",
+        scryfallId: "abc-123",
+      });
+      const keys = collectPackExternalIdKeys([
+        { id: "C-1", name: "Card One", externalIds: extWithProto },
+        { id: "C-2", name: "Card Two", externalIds: { scryfallId: "def-456", lorcastId: "lor-1" } },
+        { id: "C-3", name: "Card Three" },
+      ]);
+      expect(keys).toEqual(["lorcastId", "scryfallId", "tcgdexPath"]);
+    });
+
+    it("previews empty, valid, missing-externalId warning, invalid, and cycled card art templates", () => {
+      const sampleCards = [
+        { id: "CARD-1", name: "First Card", externalIds: { scryfallId: "abc-111" } },
+        { id: "CARD-2", name: "Second Card" },
+      ];
+
+      expect(previewArtTemplateForPack("   ", sampleCards, 0)).toEqual({ state: "empty" });
+
+      const validCardId = previewArtTemplateForPack(
+        "https://cdn.example.com/cards/{cardId}.webp",
+        sampleCards,
+        0,
+      );
+      expect(validCardId).toMatchObject({
+        state: "valid",
+        resolvedUrl: "https://cdn.example.com/cards/CARD-1.webp",
+        sampleCardLabel: "First Card (CARD-1)",
+        sampleIndex: 0,
+        sampleCount: 2,
+        missingExtKeys: [],
+      });
+
+      const cycledCardId = previewArtTemplateForPack(
+        "https://cdn.example.com/cards/{cardId}.webp",
+        sampleCards,
+        -1,
+      );
+      expect(cycledCardId).toMatchObject({
+        state: "valid",
+        resolvedUrl: "https://cdn.example.com/cards/CARD-2.webp",
+        sampleIndex: 1,
+      });
+
+      const partialExt = previewArtTemplateForPack(
+        "https://cards.scryfall.io/normal/front/{ext.scryfallId:0:1}/{ext.scryfallId}.jpg",
+        sampleCards,
+        0,
+      );
+      expect(partialExt).toMatchObject({
+        state: "warning",
+        resolvedUrl: "https://cards.scryfall.io/normal/front/a/abc-111.jpg",
+        sampleCardLabel: "First Card (CARD-1)",
+        missingExtKeys: [],
+      });
+      if (partialExt.state === "warning") {
+        expect(partialExt.message).toContain("1 of 2 cards have scryfallId");
+      }
+
+      const missingExt = previewArtTemplateForPack(
+        "https://cards.scryfall.io/normal/front/{ext.scryfallId}.jpg",
+        sampleCards,
+        1,
+      );
+      expect(missingExt).toMatchObject({
+        state: "warning",
+        resolvedUrl: null,
+        missingExtKeys: ["scryfallId"],
+      });
+      if (missingExt.state === "warning") {
+        expect(missingExt.message).toContain("1 of 2 cards have scryfallId");
+      }
+
+      for (const badTemplate of [
+        "http://cdn.example.com/{cardId}.webp",
+        "https://localhost/cards/{cardId}.webp",
+        "https://127.0.0.1/cards/{cardId}.webp",
+        "https://cdn.example.com/cards/{ext:scryfallId}.webp",
+        "https://cdn.example.com/cards/static.webp",
+        "https://cdn.example.com/cards/{cardId}.webp?v=1",
+      ]) {
+        const res = previewArtTemplateForPack(badTemplate, sampleCards, 0);
+        expect(res.state, `expected invalid for ${badTemplate}`).toBe("invalid");
+      }
+
+      const noCards = previewArtTemplateForPack("https://cdn.example.com/cards/{cardId}.webp", [], 0);
+      expect(noCards).toMatchObject({
+        state: "valid",
+        resolvedUrl: null,
+        sampleCount: 0,
+      });
+    });
+
+    it("builds shell-safe upload command snippets for Hugging Face and generic HTTPS hosts", () => {
+      const hf = buildHostingCommandSnippets(
+        "my-game",
+        "https://huggingface.co/datasets/you/my-game-pack/resolve/main/tabletopcv-pack.json",
+      );
+      expect(hf).not.toBeNull();
+      expect(hf?.label).toContain("Hugging Face");
+      expect(hf?.command).toBe(
+        "unzip -o 'my-game-hosted-pack.zip' -d 'my-game-hosted-pack'\n" +
+        "hf upload --repo-type dataset 'you/my-game-pack' 'my-game-hosted-pack'",
+      );
+
+      const hfBranchSub = buildHostingCommandSnippets(
+        "my-game",
+        "https://huggingface.co/datasets/you/my-game-pack/resolve/v2/cards/",
+      );
+      expect(hfBranchSub?.command).toContain("--revision 'v2'");
+      expect(hfBranchSub?.command).toContain("'you/my-game-pack' 'my-game-hosted-pack' 'cards'");
+
+      const gh = buildHostingCommandSnippets("My Game!", "https://you.github.io/my-game-pack/");
+      expect(gh).not.toBeNull();
+      expect(gh?.command).toBe(
+        "unzip -o 'my-game-hosted-pack.zip' -d 'my-game-hosted-pack'\n" +
+        "# Upload tabletopcv-pack.json, catalog.json, and bank.bin from my-game-hosted-pack/ to https://you.github.io/my-game-pack/",
+      );
+
+      // Control characters and newlines are rejected outright.
+      expect(buildHostingCommandSnippets("my-game\nrm -rf /", "https://you.github.io/pack/")).toBeNull();
+      expect(buildHostingCommandSnippets("my-game", "https://you.github.io/pack/\r\nid")).toBeNull();
+      expect(buildHostingCommandSnippets("my-game", "http://you.github.io/pack/")).toBeNull();
+
+      // Shell metacharacters or leading-hyphen flags in HF path fall back safely (never emitted as raw hf upload args).
+      const injected = buildHostingCommandSnippets(
+        "game$(id)",
+        "https://huggingface.co/datasets/you/$(whoami)/resolve/main/",
+      );
+      expect(injected).not.toBeNull();
+      expect(injected?.command).not.toContain("hf upload");
+      expect(injected?.command).toContain("unzip -o 'game-id-hosted-pack.zip'");
+
+      const leadingDash = buildHostingCommandSnippets(
+        "my-game",
+        "https://huggingface.co/datasets/-evil/pack/resolve/main/--delete/",
+      );
+      expect(leadingDash).not.toBeNull();
+      expect(leadingDash?.command).not.toContain("hf upload");
+
+      // Consecutive calls with control/bidi characters must remain stateless across checks.
+      expect(buildHostingCommandSnippets("ok", "https://you.github.io/pack/\r\nid")).toBeNull();
+      expect(buildHostingCommandSnippets("a\nb", "https://you.github.io/pack/")).toBeNull();
+      expect(() =>
+        parseImportedCorrectionsJson(
+          JSON.stringify({
+            corrections: [{ kind: "dismiss", originalCardId: "C-1\u202e", originalName: "Bad" }],
+          }),
+        ),
+      ).toThrow(/No valid card fixes/i);
+    });
+  });
+
+  describe("parseImportedCorrectionsJson", () => {
+    it("round-trips catalog, custom, and dismissed fixes from serializeCorrectionsForExport", () => {
+      const original = new Map<string, CardCorrection>([
+        [
+          "OGN-001",
+          {
+            kind: "replace",
+            originalCardId: "OGN-001",
+            originalName: "Wrong Card",
+            targetCardId: "OGN-099",
+            targetName: "Right Card",
+          },
+        ],
+        [
+          "OGN-002",
+          {
+            kind: "replace",
+            originalCardId: "OGN-002",
+            originalName: "Blur Card",
+            targetCardId: makeCustomCardId("OGN-002"),
+            targetName: "Custom Promo",
+          },
+        ],
+        [
+          "OGN-003",
+          {
+            kind: "dismiss",
+            originalCardId: "OGN-003",
+            originalName: "Glare Hit",
+          },
+        ],
+      ]);
+
+      const exportedPayload = JSON.stringify({
+        game: "Riftbound",
+        generatedAt: "2027-01-01T00:00:00.000Z",
+        appearances: [],
+        corrections: serializeCorrectionsForExport(original),
+      });
+
+      const imported = parseImportedCorrectionsJson(exportedPayload);
+      expect(imported.appliedCount).toBe(3);
+      expect(imported.skippedCount).toBe(0);
+      expect(imported.corrections.get("OGN-001")).toEqual(original.get("OGN-001"));
+      expect(imported.corrections.get("OGN-002")).toEqual({
+        kind: "replace",
+        originalCardId: "OGN-002",
+        originalName: "Blur Card",
+        targetCardId: makeCustomCardId("OGN-002"),
+        targetName: "Custom Promo",
+      });
+      expect(imported.corrections.get("OGN-003")).toEqual(original.get("OGN-003"));
+    });
+
+    it("sanitizes bidi/control chars and skips prototype keys or malformed rows while rejecting invalid files", () => {
+      const mixed = JSON.stringify({
+        corrections: [
+          { kind: "replace", originalCardId: "__proto__", originalName: "Bad", targetCardId: "C-1", targetName: "X" },
+          { kind: "replace", originalCardId: "C-1", originalName: "Bad", targetCardId: "constructor", targetName: "X" },
+          { kind: "replace", originalCardId: "AAAAAAAAAA\u202e", originalName: "Bad", targetCardId: "C-2", targetName: "X" },
+          { kind: "dismiss", originalCardId: "B\u202eC", originalName: "Bad Short After Long" },
+          { kind: "dismiss", originalCardId: "CUSTOM:OGN-001", originalName: "Synthetic ID not valid as raw key" },
+          { kind: "replace", originalCardId: "C-1", originalName: "Bad", targetCardId: "CUSTOM", targetName: "   \n  " },
+          {
+            kind: "replace",
+            originalCardId: "C-9",
+            originalName: "Old\u202eName\x00",
+            targetCardId: "CUSTOM:stale",
+            targetName: "Clean\u2066 Name",
+          },
+          { kind: "unknown", originalCardId: "C-5", originalName: "Nope" },
+        ],
+      });
+      const res = parseImportedCorrectionsJson(mixed);
+      expect(res.appliedCount).toBe(1);
+      expect(res.skippedCount).toBe(7);
+      expect(res.corrections.get("C-9")).toEqual({
+        kind: "replace",
+        originalCardId: "C-9",
+        originalName: "OldName",
+        targetCardId: makeCustomCardId("C-9"),
+        targetName: "Clean Name",
+      });
+
+      expect(() => parseImportedCorrectionsJson("not json")).toThrow(/parse/i);
+      expect(() => parseImportedCorrectionsJson("[]")).toThrow(/object/i);
+      expect(() => parseImportedCorrectionsJson("{}")).toThrow(/corrections/i);
+      expect(() => parseImportedCorrectionsJson('{"corrections":[]}')).toThrow(/No card fixes/i);
+      expect(() => parseImportedCorrectionsJson('{"corrections":[{"kind":"bad"}]}')).toThrow(/No valid card fixes/i);
+      expect(() => parseImportedCorrectionsJson("a".repeat(MAX_IMPORTED_CORRECTIONS_BYTES + 1))).toThrow(/too large/i);
+      // Multi-byte UTF-8 input whose JS string length fits under the limit while UTF-8 byteLength exceeds 2 MiB.
+      const multiByteOverLimit = "\u3042".repeat(Math.floor(MAX_IMPORTED_CORRECTIONS_BYTES / 2));
+      expect(multiByteOverLimit.length).toBeLessThanOrEqual(MAX_IMPORTED_CORRECTIONS_BYTES);
+      expect(() => parseImportedCorrectionsJson(multiByteOverLimit)).toThrow(/too large/i);
+
+      const tooMany = {
+        corrections: Array.from({ length: MAX_IMPORTED_CORRECTIONS_COUNT + 1 }, (_, i) => ({
+          kind: "dismiss",
+          originalCardId: `C-${i}`,
+          originalName: `Card ${i}`,
+        })),
+      };
+      expect(() => parseImportedCorrectionsJson(JSON.stringify(tooMany))).toThrow(/too many/i);
     });
   });
 });

@@ -18,8 +18,10 @@ import {
   applyCorrectionsToBoxes,
   applyCsvCatalogToCards,
   applyJsonCatalogToCards,
+  buildHostingCommandSnippets,
   type CardCatalogChoice,
   type CardCorrection,
+  collectPackExternalIdKeys,
   correctedDisplayKeys,
   csvCell,
   cursorForStageHit,
@@ -38,9 +40,13 @@ import {
   isCustomCardId,
   LIVE_ANALYSIS_WIDTH,
   makeCustomCardId,
+  MAX_IMPORTED_CORRECTIONS_BYTES,
+  type PackSampleCard,
   parseCsvRows,
   parseDecklistBoostLines,
+  parseImportedCorrectionsJson,
   parseSampleReplay,
+  previewArtTemplateForPack,
   reconcileSelectedBoxIndex,
   SAFE_CARD_ID_RE,
   safeHttpsUrl,
@@ -301,6 +307,8 @@ const btnCopyPrimary = byId<HTMLButtonElement>("btn-copy-primary");
 const btnCopyPrimaryLabel = byId<HTMLSpanElement>("btn-copy-primary-label");
 const btnExportCsv = byId<HTMLButtonElement>("btn-export-csv");
 const btnExportJson = byId<HTMLButtonElement>("btn-export-json");
+const btnImportFixes = byId<HTMLButtonElement>("btn-import-fixes");
+const fixesJsonInput = byId<HTMLInputElement>("fixes-json-input");
 const exportNote = byId<HTMLParagraphElement>("export-note");
 
 // Build DOM.
@@ -334,6 +342,13 @@ const btnDownloadZip = byId<HTMLButtonElement>("btn-download-zip");
 const hostPackDisclosure = byId<HTMLDetailsElement>("host-pack-disclosure");
 const packHostUrl = byId<HTMLInputElement>("pack-host-url");
 const packHostArtTemplate = byId<HTMLInputElement>("pack-host-art-template");
+const packHostArtChips = byId<HTMLDivElement>("pack-host-art-chips");
+const packHostArtPreview = byId<HTMLDivElement>("pack-host-art-preview");
+const packHostArtStatus = byId<HTMLSpanElement>("pack-host-art-status");
+const btnArtPreviewNext = byId<HTMLButtonElement>("btn-art-preview-next");
+const packHostArtCard = byId<HTMLParagraphElement>("pack-host-art-card");
+const packHostArtUrl = byId<HTMLElement>("pack-host-art-url");
+const packHostArtTestLink = byId<HTMLAnchorElement>("pack-host-art-test-link");
 const packHostArtAttribution = byId<HTMLInputElement>("pack-host-art-attribution");
 const packHostError = byId<HTMLParagraphElement>("pack-host-error");
 const btnDownloadHostedZip = byId<HTMLButtonElement>("btn-download-hosted-zip");
@@ -341,6 +356,11 @@ const packHostShareBox = byId<HTMLDivElement>("pack-host-share-box");
 const packHostShareUrl = byId<HTMLElement>("pack-host-share-url");
 const btnCopyShareUrl = byId<HTMLButtonElement>("btn-copy-share-url");
 const packHostResult = byId<HTMLDivElement>("pack-host-result");
+const packHostCmdBox = byId<HTMLDivElement>("pack-host-cmd-box");
+const packHostCmdLabel = byId<HTMLParagraphElement>("pack-host-cmd-label");
+const packHostCmd = byId<HTMLElement>("pack-host-cmd");
+const packHostCmdHint = byId<HTMLParagraphElement>("pack-host-cmd-hint");
+const btnCopyHostCmd = byId<HTMLButtonElement>("btn-copy-host-cmd");
 const packHostManifestUrl = byId<HTMLElement>("pack-host-manifest-url");
 const btnCopyHostedUrl = byId<HTMLButtonElement>("btn-copy-hosted-url");
 
@@ -354,6 +374,8 @@ let modelsLoadedOnce = false;
 let hasBuiltPack = false;
 let lastBuiltZipBytes: ArrayBuffer | null = null;
 let lastBuiltPackId = "";
+let lastBuiltSampleCards: PackSampleCard[] = [];
+let artPreviewSampleIndex = 0;
 let activeBuildToken = 0;
 let buildFiles: File[] = [];
 let buildDecodeDeadline = 0;
@@ -388,6 +410,7 @@ let selectedRawCardId: string | null = null;
 let selectedOriginalName = "";
 let selectedCardState: "lock" | "rot" | "hold" | "hand" = "lock";
 let cardCorrections = new Map<string, CardCorrection>();
+let hasUnsavedCardFixes = false;
 const cardCorrectionUndoStack: Array<Map<string, CardCorrection>> = [];
 const MAX_CORRECTION_UNDO = 50;
 let fixTargetRawCardId: string | null = null;
@@ -936,6 +959,8 @@ function handleWorkerFailure(worker: Worker, message: string): void {
   // Clear in-memory pack UI whenever the worker dies so no button calls an empty replacement worker.
   if (hadBuiltPack || !optBuiltPack.hidden || !buildReceipt.hidden) {
     hasBuiltPack = false;
+    lastBuiltSampleCards = [];
+    artPreviewSampleIndex = 0;
     optBuiltPack.hidden = true;
     optBuiltPack.textContent = "Built pack (in memory)";
     if (gameSelect.value === "built") {
@@ -944,6 +969,8 @@ function handleWorkerFailure(worker: Worker, message: string): void {
     }
     buildReceipt.hidden = true;
     resetHostedPackUi(true, false);
+    renderArtTemplateChips();
+    updateArtTemplatePreview();
     btnTestAnalyze.disabled = true;
     btnDownloadHostedZip.disabled = true;
   }
@@ -1044,6 +1071,14 @@ function handleWorkerMessage(msg: WorkerToMainMessage): void {
       hasBuiltPack = true;
       lastBuiltZipBytes = msg.zipBytes;
       lastBuiltPackId = msg.packId;
+      const builtExtById = new Map(msg.metadata.externalIdsEntries);
+      lastBuiltSampleCards = msg.metadata.namesEntries.map(([id, name]) => {
+        const ext = builtExtById.get(id);
+        return { id, name, ...(ext ? { externalIds: ext } : {}) };
+      });
+      artPreviewSampleIndex = 0;
+      renderArtTemplateChips();
+      updateArtTemplatePreview();
       optBuiltPack.hidden = false;
       optBuiltPack.textContent = `${msg.displayName} (in memory)`;
       receiptPackId.textContent = msg.packId;
@@ -1222,6 +1257,13 @@ window.addEventListener("blur", () => {
     drawStageBoxes(lastStageBoxes, lastStageFrameSize.width, lastStageFrameSize.height);
   }
   resetStageCursor();
+});
+
+window.addEventListener("beforeunload", (event) => {
+  if (hasUnsavedCardFixes && cardCorrections.size > 0) {
+    event.preventDefault();
+    event.returnValue = "";
+  }
 });
 
 window.addEventListener("pagehide", () => {
@@ -1944,9 +1986,16 @@ function pushCorrectionUndoSnapshot(): void {
   }
 }
 
+function setUnsavedCardFixes(dirty: boolean): void {
+  hasUnsavedCardFixes = dirty && cardCorrections.size > 0;
+  cardFixSummaryBar.dataset.unsavedFixes = String(hasUnsavedCardFixes);
+}
+
 function updateCardFixSummaryBar(): void {
   const summary = summarizeCorrections(cardCorrections);
   const hasUndo = cardCorrectionUndoStack.length > 0;
+  if (cardCorrections.size === 0) hasUnsavedCardFixes = false;
+  cardFixSummaryBar.dataset.unsavedFixes = String(hasUnsavedCardFixes && cardCorrections.size > 0);
   cardFixSummaryBar.hidden = summary.total === 0 && !hasUndo;
   cardFixSummaryText.textContent = summary.total > 0 ? summary.label : hasUndo ? "All fixes cleared" : "";
   btnFixUndo.disabled = !hasUndo;
@@ -1968,6 +2017,7 @@ function focusStableResultsControl(): void {
 function resetCardCorrections(): void {
   cardCorrections.clear();
   cardCorrectionUndoStack.length = 0;
+  setUnsavedCardFixes(false);
   closeCardFixEditor({ restoreFocus: false });
   updateCardFixSummaryBar();
 }
@@ -2277,6 +2327,7 @@ function applyCardFixOption(
       targetName,
     });
   }
+  setUnsavedCardFixes(cardCorrections.size > 0);
   closeCardFixEditor({ restoreFocus: false });
   reapplyCardCorrections({ focusCardId: targetCardId, focusRawCardId: rawId });
   announce(`Updated card to ${targetName}.`);
@@ -2339,6 +2390,7 @@ btnDismissCard.addEventListener("click", () => {
     originalCardId: rawId,
     originalName: origName,
   });
+  setUnsavedCardFixes(cardCorrections.size > 0);
   closeCardFixEditor({ restoreFocus: false });
   reapplyCardCorrections({ dismissed: true });
   focusStableResultsControl();
@@ -2350,6 +2402,7 @@ btnRevertCard.addEventListener("click", () => {
   const rawId = selectedRawCardId;
   pushCorrectionUndoSnapshot();
   cardCorrections.delete(rawId);
+  setUnsavedCardFixes(cardCorrections.size > 0);
   closeCardFixEditor({ restoreFocus: false });
   reapplyCardCorrections({ focusCardId: rawId, focusRawCardId: rawId });
   announce("Reverted card to original detection.");
@@ -2361,6 +2414,7 @@ btnFixUndo.addEventListener("click", () => {
   if (!prev) return;
   const keepRawId = selectedRawCardId;
   cardCorrections = prev;
+  setUnsavedCardFixes(cardCorrections.size > 0);
   closeCardFixEditor({ restoreFocus: false });
   reapplyCardCorrections({ focusRawCardId: keepRawId });
   if (cardFixSummaryBar.hidden || btnFixUndo.disabled) {
@@ -2374,6 +2428,7 @@ btnFixReset.addEventListener("click", () => {
   const keepRawId = selectedRawCardId;
   pushCorrectionUndoSnapshot();
   cardCorrections.clear();
+  setUnsavedCardFixes(false);
   closeCardFixEditor({ restoreFocus: false });
   reapplyCardCorrections({ focusRawCardId: keepRawId });
   if (!cardFixSummaryBar.hidden && !btnFixUndo.disabled) {
@@ -4067,14 +4122,14 @@ document.addEventListener("paste", (e) => {
 // ---- Exports: YouTube Timestamps / Card List, CSV, Replay JSON ---------------
 
 let exportNoteTimer: number | null = null;
-function showExportNote(text: string): void {
+function showExportNote(text: string, durationMs = 2600): void {
   exportNote.textContent = text;
   exportNote.hidden = false;
   if (exportNoteTimer !== null) window.clearTimeout(exportNoteTimer);
   exportNoteTimer = window.setTimeout(() => {
     exportNote.hidden = true;
     exportNoteTimer = null;
-  }, 2600);
+  }, durationMs);
 }
 
 btnCopyPrimary.addEventListener("click", () => {
@@ -4084,6 +4139,7 @@ btnCopyPrimary.addEventListener("click", () => {
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
+      setUnsavedCardFixes(false);
       const count = text.split("\n").length;
       showExportNote(`Copied ${count} card${count === 1 ? "" : "s"} to clipboard.`);
     } catch {
@@ -4096,6 +4152,7 @@ btnCopyPrimary.addEventListener("click", () => {
   if (!text) return;
   try {
     await navigator.clipboard.writeText(text);
+    setUnsavedCardFixes(false);
     const count = text.split("\n").length;
     showExportNote(`Copied ${count} YouTube timestamp line${count === 1 ? "" : "s"}.`);
   } catch {
@@ -4113,6 +4170,7 @@ btnExportCsv.addEventListener("click", () => {
       ...recognized.map((b) => [csvCell(displayCardIdLabel(b.cardId!, "CUSTOM")), csvCell(b.name ?? b.cardId!), canonicalStateLabel(b.state)].join(",")),
     ];
     downloadBlob(new Blob([`${rows.join("\n")}\n`], { type: "text/csv;charset=utf-8" }), "tabletopcv-cards.csv");
+    setUnsavedCardFixes(false);
     showExportNote("Downloaded card list CSV.");
     return;
   }
@@ -4132,6 +4190,7 @@ btnExportCsv.addEventListener("click", () => {
     ),
   ];
   downloadBlob(new Blob([`${rows.join("\n")}\n`], { type: "text/csv;charset=utf-8" }), "tabletopcv-decklist.csv");
+  setUnsavedCardFixes(false);
   showExportNote("Downloaded decklist CSV.");
 });
 
@@ -4153,6 +4212,7 @@ btnExportJson.addEventListener("click", () => {
       ...(correctionsList.length > 0 ? { corrections: correctionsList } : {}),
     };
     downloadBlob(new Blob([`${JSON.stringify(payload, null, 2)}\n`], { type: "application/json" }), "tabletopcv-frame.json");
+    setUnsavedCardFixes(false);
     showExportNote("Downloaded frame JSON.");
     return;
   }
@@ -4173,7 +4233,56 @@ btnExportJson.addEventListener("click", () => {
     ...(correctionsList.length > 0 ? { corrections: correctionsList } : {}),
   };
   downloadBlob(new Blob([`${JSON.stringify(payload, null, 2)}\n`], { type: "application/json" }), "tabletopcv-replay.json");
+  setUnsavedCardFixes(false);
   showExportNote("Downloaded replay JSON.");
+});
+
+btnImportFixes.addEventListener("click", () => {
+  fixesJsonInput.click();
+});
+
+fixesJsonInput.addEventListener("change", () => {
+  void (async () => {
+    const file = fixesJsonInput.files?.[0];
+    fixesJsonInput.value = "";
+    if (!file) return;
+    if (file.size > MAX_IMPORTED_CORRECTIONS_BYTES) {
+      const msg = "Fixes JSON file is too large (maximum 2 MB).";
+      showExportNote(msg, 4000);
+      announce(msg);
+      return;
+    }
+    const token = engineLoadToken;
+    const modeAtStart = mediaMode;
+    try {
+      const rawText = await file.text();
+      if (token !== engineLoadToken) return;
+      if (mediaMode === "none") {
+        const msg = "Open a video or photo before importing card fixes.";
+        showExportNote(msg, 4000);
+        announce(msg);
+        return;
+      }
+      if (modeAtStart !== mediaMode) return;
+      const parsed = parseImportedCorrectionsJson(rawText);
+      const hadExisting = cardCorrections.size > 0;
+      pushCorrectionUndoSnapshot();
+      cardCorrections = parsed.corrections;
+      setUnsavedCardFixes(cardCorrections.size > 0);
+      closeCardFixEditor({ restoreFocus: false });
+      reapplyCardCorrections();
+      const skippedNote = parsed.skippedCount > 0 ? ` (${parsed.skippedCount} skipped)` : "";
+      const verb = hadExisting ? "Replaced previous fixes with" : "Imported";
+      const msg = `${verb} ${parsed.appliedCount} card fix${parsed.appliedCount === 1 ? "" : "es"}${skippedNote}.`;
+      showExportNote(msg, 3600);
+      announce(msg);
+    } catch (err) {
+      if (token !== engineLoadToken || modeAtStart !== mediaMode) return;
+      const msg = err instanceof Error ? err.message : "Could not import card fixes.";
+      showExportNote(msg, 4000);
+      announce(msg);
+    }
+  })();
 });
 
 // ---- Build a Game Pack Mode (#build) -----------------------------------------
@@ -4259,7 +4368,11 @@ function addImageFiles(files: readonly File[]): void {
     }
   }
   buildReceipt.hidden = true;
+  lastBuiltSampleCards = [];
+  artPreviewSampleIndex = 0;
   resetHostedPackUi(true, true);
+  renderArtTemplateChips();
+  updateArtTemplatePreview();
   renderQueuedCards();
 }
 
@@ -4356,7 +4469,11 @@ btnBuildPack.addEventListener("click", () => {
 
   showError(buildError, null);
   buildReceipt.hidden = true;
+  lastBuiltSampleCards = [];
+  artPreviewSampleIndex = 0;
   resetHostedPackUi(true, Boolean(lastBuiltPackId && packId !== lastBuiltPackId));
+  renderArtTemplateChips();
+  updateArtTemplatePreview();
   buildProgressWrap.hidden = false;
   buildProgressFill.style.width = "0%";
   buildProgressBar.setAttribute("aria-valuenow", "0");
@@ -4412,6 +4529,150 @@ btnDownloadZip.addEventListener("click", () => {
 
 const HOST_URL_HINT_ID = "pack-host-hint";
 const HOST_URL_ERROR_ID = "pack-host-error";
+const HOST_ART_HINT_ID = "pack-host-art-hint";
+const HOST_ART_STATUS_ID = "pack-host-art-status";
+
+function setArtTemplateAriaState(invalid: boolean): void {
+  const baseIds = (packHostArtTemplate.getAttribute("aria-describedby") ?? HOST_ART_HINT_ID)
+    .split(/\s+/)
+    .filter((id) => id && id !== HOST_ART_STATUS_ID);
+  if (invalid) {
+    baseIds.push(HOST_ART_STATUS_ID);
+    packHostArtTemplate.setAttribute("aria-describedby", baseIds.join(" "));
+    packHostArtTemplate.setAttribute("aria-invalid", "true");
+  } else {
+    packHostArtTemplate.setAttribute("aria-describedby", baseIds.length > 0 ? baseIds.join(" ") : HOST_ART_HINT_ID);
+    packHostArtTemplate.setAttribute("aria-invalid", "false");
+  }
+}
+
+function insertArtPlaceholder(token: string): void {
+  const current = packHostArtTemplate.value;
+  const start = packHostArtTemplate.selectionStart ?? current.length;
+  const end = packHostArtTemplate.selectionEnd ?? current.length;
+  const next = `${current.slice(0, start)}${token}${current.slice(end)}`;
+  const caret = start + token.length;
+  packHostArtTemplate.value = next;
+  packHostArtTemplate.focus();
+  try {
+    packHostArtTemplate.setSelectionRange(caret, caret);
+  } catch {
+    // Selection range not supported on some input types.
+  }
+  cancelPendingHostedExport();
+  hideHostedResultBox();
+  if (!packHostError.hidden) setHostUrlError(null);
+  updateArtTemplatePreview();
+}
+
+function renderArtTemplateChips(): void {
+  const extKeys = collectPackExternalIdKeys(lastBuiltSampleCards);
+  const tokens = ["{cardId}", ...extKeys.map((k) => `{ext.${k}}`)];
+  packHostArtChips.replaceChildren();
+  for (const token of tokens) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "studio-art-chip";
+    btn.textContent = token;
+    btn.setAttribute("aria-label", `Insert ${token} placeholder`);
+    btn.addEventListener("click", () => insertArtPlaceholder(token));
+    packHostArtChips.append(btn);
+  }
+}
+
+function updateArtTemplatePreview(): void {
+  const res = previewArtTemplateForPack(packHostArtTemplate.value, lastBuiltSampleCards, artPreviewSampleIndex);
+  if (res.state === "empty") {
+    packHostArtPreview.hidden = true;
+    packHostArtPreview.dataset.tone = "ready";
+    packHostArtStatus.textContent = "";
+    packHostArtCard.textContent = "";
+    packHostArtCard.hidden = true;
+    packHostArtUrl.textContent = "";
+    packHostArtUrl.hidden = true;
+    packHostArtTestLink.removeAttribute("href");
+    packHostArtTestLink.hidden = true;
+    btnArtPreviewNext.hidden = true;
+    setArtTemplateAriaState(false);
+    return;
+  }
+
+  packHostArtPreview.hidden = false;
+  if (res.state === "invalid") {
+    packHostArtPreview.dataset.tone = "error";
+    packHostArtStatus.textContent = res.message;
+    packHostArtCard.textContent = "";
+    packHostArtCard.hidden = true;
+    packHostArtUrl.textContent = "";
+    packHostArtUrl.hidden = true;
+    packHostArtTestLink.removeAttribute("href");
+    packHostArtTestLink.hidden = true;
+    btnArtPreviewNext.hidden = true;
+    setArtTemplateAriaState(true);
+    return;
+  }
+
+  packHostArtPreview.dataset.tone = res.state === "warning" ? "warn" : "ready";
+  packHostArtStatus.textContent = res.message;
+  setArtTemplateAriaState(false);
+  btnArtPreviewNext.hidden = res.sampleCount <= 1;
+
+  if (res.sampleCardLabel) {
+    packHostArtCard.textContent = `Sample card: ${res.sampleCardLabel}`;
+    packHostArtCard.hidden = false;
+  } else {
+    packHostArtCard.textContent = "";
+    packHostArtCard.hidden = true;
+  }
+
+  const verifiedHref = res.resolvedUrl ? safeHttpsUrl(res.resolvedUrl, 2048) : null;
+  if (verifiedHref) {
+    packHostArtUrl.textContent = verifiedHref;
+    packHostArtUrl.hidden = false;
+    packHostArtTestLink.href = verifiedHref;
+    packHostArtTestLink.hidden = false;
+  } else {
+    packHostArtUrl.textContent = "";
+    packHostArtUrl.hidden = true;
+    packHostArtTestLink.removeAttribute("href");
+    packHostArtTestLink.hidden = true;
+  }
+}
+
+function clearCopyButtonTip(button: HTMLElement): void {
+  delete button.dataset.copied;
+  delete button.dataset.failed;
+  const tip = button.parentElement?.querySelector(".copy-tip");
+  if (tip) tip.textContent = "";
+}
+
+function hideHostedResultBox(): void {
+  packHostResult.hidden = true;
+  packHostManifestUrl.textContent = "";
+  packHostCmdBox.hidden = true;
+  packHostCmd.textContent = "";
+  packHostCmdHint.textContent = "";
+  packHostCmdHint.hidden = true;
+  clearCopyButtonTip(btnCopyHostedUrl);
+  clearCopyButtonTip(btnCopyHostCmd);
+}
+
+function updateHostedCommandSnippet(packId: string, manifestUrl: string): void {
+  const snippet = buildHostingCommandSnippets(packId, manifestUrl);
+  clearCopyButtonTip(btnCopyHostCmd);
+  if (!snippet) {
+    packHostCmdBox.hidden = true;
+    packHostCmd.textContent = "";
+    packHostCmdHint.textContent = "";
+    packHostCmdHint.hidden = true;
+    return;
+  }
+  packHostCmdLabel.textContent = snippet.label;
+  packHostCmd.textContent = snippet.command;
+  packHostCmdHint.textContent = snippet.hint;
+  packHostCmdHint.hidden = !snippet.hint;
+  packHostCmdBox.hidden = false;
+}
 
 function setHostUrlError(message: string | null): void {
   const baseIds = (packHostUrl.getAttribute("aria-describedby") ?? HOST_URL_HINT_ID)
@@ -4449,10 +4710,7 @@ function updateHostedShareLinkPreview(rawBaseUrl: string): void {
   } else {
     packHostShareUrl.textContent = "";
     packHostShareBox.hidden = true;
-    delete btnCopyShareUrl.dataset.copied;
-    delete btnCopyShareUrl.dataset.failed;
-    const shareTip = btnCopyShareUrl.parentElement?.querySelector(".copy-tip");
-    if (shareTip) shareTip.textContent = "";
+    clearCopyButtonTip(btnCopyShareUrl);
   }
 }
 
@@ -4463,14 +4721,11 @@ function resetHostedPackUi(closeDisclosure: boolean, clearUrl = false): void {
     packHostUrl.value = "";
     packHostArtTemplate.value = "";
     packHostArtAttribution.value = "";
+    artPreviewSampleIndex = 0;
   }
+  updateArtTemplatePreview();
   updateHostedShareLinkPreview(clearUrl ? "" : packHostUrl.value);
-  packHostResult.hidden = true;
-  packHostManifestUrl.textContent = "";
-  delete btnCopyHostedUrl.dataset.copied;
-  delete btnCopyHostedUrl.dataset.failed;
-  const tip = btnCopyHostedUrl.parentElement?.querySelector(".copy-tip");
-  if (tip) tip.textContent = "";
+  hideHostedResultBox();
   if (closeDisclosure) hostPackDisclosure.open = false;
 }
 
@@ -4493,26 +4748,39 @@ packHostUrl.addEventListener("input", () => {
   cancelPendingHostedExport();
   updateHostedShareLinkPreview(packHostUrl.value);
   if (!packHostResult.hidden) {
-    packHostResult.hidden = true;
-    packHostManifestUrl.textContent = "";
+    hideHostedResultBox();
   }
   if (!packHostError.hidden && !isHostUrlBrowserInvalid()) {
     setHostUrlError(null);
   }
 });
 
-for (const artInput of [packHostArtTemplate, packHostArtAttribution]) {
-  artInput.addEventListener("input", () => {
-    cancelPendingHostedExport();
-    if (!packHostResult.hidden) {
-      packHostResult.hidden = true;
-      packHostManifestUrl.textContent = "";
-    }
-    if (!packHostError.hidden) {
-      setHostUrlError(null);
-    }
-  });
-}
+packHostArtTemplate.addEventListener("input", () => {
+  cancelPendingHostedExport();
+  if (!packHostResult.hidden) {
+    hideHostedResultBox();
+  }
+  if (!packHostError.hidden) {
+    setHostUrlError(null);
+  }
+  updateArtTemplatePreview();
+});
+
+packHostArtAttribution.addEventListener("input", () => {
+  cancelPendingHostedExport();
+  if (!packHostResult.hidden) {
+    hideHostedResultBox();
+  }
+  if (!packHostError.hidden) {
+    setHostUrlError(null);
+  }
+});
+
+btnArtPreviewNext.addEventListener("click", () => {
+  if (lastBuiltSampleCards.length <= 1) return;
+  artPreviewSampleIndex = (artPreviewSampleIndex + 1) % lastBuiltSampleCards.length;
+  updateArtTemplatePreview();
+});
 
 btnDownloadHostedZip.addEventListener("click", () => {
   void (async () => {
@@ -4548,12 +4816,12 @@ btnDownloadHostedZip.addEventListener("click", () => {
       );
       updateHostedShareLinkPreview(reply.manifestUrl);
       packHostManifestUrl.textContent = reply.manifestUrl;
+      updateHostedCommandSnippet(reply.packId || lastBuiltPackId || "tabletopcv", reply.manifestUrl);
       packHostResult.hidden = false;
       announce("Hosted pack downloaded. Upload the 3 files, then share the pack URL.");
     } catch (err) {
       if (token !== hostedExportToken) return;
-      packHostResult.hidden = true;
-      packHostManifestUrl.textContent = "";
+      hideHostedResultBox();
       const msg = err instanceof Error ? err.message : String(err);
       setHostUrlError(msg);
       announce(msg);
@@ -4628,6 +4896,8 @@ function initStudioCopyButtons(): void {
 }
 
 initStudioCopyButtons();
+renderArtTemplateChips();
+updateArtTemplatePreview();
 
 btnTestAnalyze.addEventListener("click", () => {
   void (async () => {
@@ -4639,6 +4909,7 @@ btnTestAnalyze.addEventListener("click", () => {
   lastRealGameValue = "built";
   sourceMode = "upload";
   activeEngineMeta = null;
+  resetCardCorrections();
   resetDecklistBoost();
   setStudioView("analyze", true, { suppressAutoSample: true });
   try {
