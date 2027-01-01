@@ -1336,7 +1336,7 @@ describe("studio-helpers", () => {
       expect(buildHostingCommandSnippets("my-game", "https://you.github.io/pack/\r\nid")).toBeNull();
       expect(buildHostingCommandSnippets("my-game", "http://you.github.io/pack/")).toBeNull();
 
-      // Shell metacharacters in HF path fall back safely to quoted unzip + comment (never unquoted hf args).
+      // Shell metacharacters or leading-hyphen flags in HF path fall back safely (never emitted as raw hf upload args).
       const injected = buildHostingCommandSnippets(
         "game$(id)",
         "https://huggingface.co/datasets/you/$(whoami)/resolve/main/",
@@ -1344,6 +1344,24 @@ describe("studio-helpers", () => {
       expect(injected).not.toBeNull();
       expect(injected?.command).not.toContain("hf upload");
       expect(injected?.command).toContain("unzip -o 'game-id-hosted-pack.zip'");
+
+      const leadingDash = buildHostingCommandSnippets(
+        "my-game",
+        "https://huggingface.co/datasets/-evil/pack/resolve/main/--delete/",
+      );
+      expect(leadingDash).not.toBeNull();
+      expect(leadingDash?.command).not.toContain("hf upload");
+
+      // Consecutive calls with control/bidi characters must remain stateless across checks.
+      expect(buildHostingCommandSnippets("ok", "https://you.github.io/pack/\r\nid")).toBeNull();
+      expect(buildHostingCommandSnippets("a\nb", "https://you.github.io/pack/")).toBeNull();
+      expect(() =>
+        parseImportedCorrectionsJson(
+          JSON.stringify({
+            corrections: [{ kind: "dismiss", originalCardId: "C-1\u202e", originalName: "Bad" }],
+          }),
+        ),
+      ).toThrow(/No valid card fixes/i);
     });
   });
 
@@ -1406,7 +1424,9 @@ describe("studio-helpers", () => {
         corrections: [
           { kind: "replace", originalCardId: "__proto__", originalName: "Bad", targetCardId: "C-1", targetName: "X" },
           { kind: "replace", originalCardId: "C-1", originalName: "Bad", targetCardId: "constructor", targetName: "X" },
-          { kind: "replace", originalCardId: "C-1\u202e", originalName: "Bad", targetCardId: "C-2", targetName: "X" },
+          { kind: "replace", originalCardId: "AAAAAAAAAA\u202e", originalName: "Bad", targetCardId: "C-2", targetName: "X" },
+          { kind: "dismiss", originalCardId: "B\u202eC", originalName: "Bad Short After Long" },
+          { kind: "dismiss", originalCardId: "CUSTOM:OGN-001", originalName: "Synthetic ID not valid as raw key" },
           { kind: "replace", originalCardId: "C-1", originalName: "Bad", targetCardId: "CUSTOM", targetName: "   \n  " },
           {
             kind: "replace",
@@ -1420,7 +1440,7 @@ describe("studio-helpers", () => {
       });
       const res = parseImportedCorrectionsJson(mixed);
       expect(res.appliedCount).toBe(1);
-      expect(res.skippedCount).toBe(5);
+      expect(res.skippedCount).toBe(7);
       expect(res.corrections.get("C-9")).toEqual({
         kind: "replace",
         originalCardId: "C-9",
@@ -1435,6 +1455,10 @@ describe("studio-helpers", () => {
       expect(() => parseImportedCorrectionsJson('{"corrections":[]}')).toThrow(/No card fixes/i);
       expect(() => parseImportedCorrectionsJson('{"corrections":[{"kind":"bad"}]}')).toThrow(/No valid card fixes/i);
       expect(() => parseImportedCorrectionsJson("a".repeat(MAX_IMPORTED_CORRECTIONS_BYTES + 1))).toThrow(/too large/i);
+      // Multi-byte UTF-8 input whose JS string length fits under the limit while UTF-8 byteLength exceeds 2 MiB.
+      const multiByteOverLimit = "\u3042".repeat(Math.floor(MAX_IMPORTED_CORRECTIONS_BYTES / 2));
+      expect(multiByteOverLimit.length).toBeLessThanOrEqual(MAX_IMPORTED_CORRECTIONS_BYTES);
+      expect(() => parseImportedCorrectionsJson(multiByteOverLimit)).toThrow(/too large/i);
 
       const tooMany = {
         corrections: Array.from({ length: MAX_IMPORTED_CORRECTIONS_COUNT + 1 }, (_, i) => ({

@@ -4256,15 +4256,24 @@ fixesJsonInput.addEventListener("change", () => {
     const modeAtStart = mediaMode;
     try {
       const rawText = await file.text();
-      if (token !== engineLoadToken || modeAtStart !== mediaMode || mediaMode === "none") return;
+      if (token !== engineLoadToken) return;
+      if (mediaMode === "none") {
+        const msg = "Open a video or photo before importing card fixes.";
+        showExportNote(msg, 4000);
+        announce(msg);
+        return;
+      }
+      if (modeAtStart !== mediaMode) return;
       const parsed = parseImportedCorrectionsJson(rawText);
+      const hadExisting = cardCorrections.size > 0;
       pushCorrectionUndoSnapshot();
       cardCorrections = parsed.corrections;
       setUnsavedCardFixes(cardCorrections.size > 0);
       closeCardFixEditor({ restoreFocus: false });
       reapplyCardCorrections();
       const skippedNote = parsed.skippedCount > 0 ? ` (${parsed.skippedCount} skipped)` : "";
-      const msg = `Imported ${parsed.appliedCount} card fix${parsed.appliedCount === 1 ? "" : "es"}${skippedNote}.`;
+      const verb = hadExisting ? "Replaced previous fixes with" : "Imported";
+      const msg = `${verb} ${parsed.appliedCount} card fix${parsed.appliedCount === 1 ? "" : "es"}${skippedNote}.`;
       showExportNote(msg, 3600);
       announce(msg);
     } catch (err) {
@@ -4900,6 +4909,7 @@ btnTestAnalyze.addEventListener("click", () => {
   lastRealGameValue = "built";
   sourceMode = "upload";
   activeEngineMeta = null;
+  resetCardCorrections();
   resetDecklistBoost();
   setStudioView("analyze", true, { suppressAutoSample: true });
   try {

@@ -485,7 +485,8 @@ export interface CardCatalogChoice {
   readonly name: string;
 }
 
-const CONTROL_OR_BIDI_RE = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g;
+const CONTROL_OR_BIDI_TEST_RE = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/;
+const CONTROL_OR_BIDI_STRIP_RE = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g;
 const MAX_CUSTOM_CARD_NAME_LENGTH = 80;
 const SMALL_CATALOG_BROWSE_THRESHOLD = 50;
 const CUSTOM_CARD_ID_PREFIX = "CUSTOM:";
@@ -509,7 +510,7 @@ export function displayCardIdLabel(cardId: string | null | undefined, customLabe
 /** Sanitize a free-text custom card name entered during 1-click card correction. */
 export function sanitizeCustomCardName(raw: string): string {
   return raw
-    .replace(CONTROL_OR_BIDI_RE, "")
+    .replace(CONTROL_OR_BIDI_STRIP_RE, "")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, MAX_CUSTOM_CARD_NAME_LENGTH)
@@ -776,7 +777,7 @@ function validateCorrectionCardId(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > MAX_CORRECTION_CARD_ID_LENGTH) return null;
-  if (CONTROL_OR_BIDI_RE.test(trimmed)) return null;
+  if (CONTROL_OR_BIDI_TEST_RE.test(trimmed)) return null;
   if (FORBIDDEN_RECORD_KEYS.has(trimmed)) return null;
   return trimmed;
 }
@@ -825,7 +826,7 @@ export function parseImportedCorrectionsJson(rawText: string): ImportedCorrectio
     }
     const row = item as Record<string, unknown>;
     const originalCardId = validateCorrectionCardId(row.originalCardId);
-    if (!originalCardId) {
+    if (!originalCardId || isCustomCardId(originalCardId)) {
       skippedCount += 1;
       continue;
     }
@@ -839,6 +840,7 @@ export function parseImportedCorrectionsJson(rawText: string): ImportedCorrectio
     const originalName = cleanedOriginalName || originalCardId;
 
     if (kind === "dismiss") {
+      if (corrections.has(originalCardId)) skippedCount += 1;
       corrections.set(originalCardId, {
         kind: "dismiss",
         originalCardId,
@@ -862,7 +864,12 @@ export function parseImportedCorrectionsJson(rawText: string): ImportedCorrectio
       skippedCount += 1;
       continue;
     }
+    if (targetCardId === originalCardId && targetName.toLowerCase() === originalName.toLowerCase()) {
+      skippedCount += 1;
+      continue;
+    }
 
+    if (corrections.has(originalCardId)) skippedCount += 1;
     corrections.set(originalCardId, {
       kind: "replace",
       originalCardId,
@@ -1377,7 +1384,7 @@ export function previewArtTemplateForPack(
   if (!resolvedUrl) {
     const detail = coverageNotes.length > 0
       ? coverageNotes.join("; ")
-      : `Could not resolve placeholders for ${sampleCardLabel}`;
+      : `could not resolve placeholders for ${sampleCardLabel}`;
     return {
       state: "warning",
       resolvedUrl: null,
@@ -1417,7 +1424,7 @@ function shellSingleQuote(value: string): string {
 }
 
 function isSafeHfSegment(seg: string): boolean {
-  return SAFE_HF_SEG_RE.test(seg) && seg !== "." && seg !== "..";
+  return SAFE_HF_SEG_RE.test(seg) && seg !== "." && seg !== ".." && !seg.startsWith("-");
 }
 
 /**
@@ -1425,7 +1432,7 @@ function isSafeHfSegment(seg: string): boolean {
  * Rejects control characters and strictly single-quotes all dynamic arguments.
  */
 export function buildHostingCommandSnippets(packId: string, rawBaseUrl: string): HostingCommandSnippet | null {
-  if (CONTROL_OR_BIDI_RE.test(packId) || CONTROL_OR_BIDI_RE.test(rawBaseUrl)) return null;
+  if (CONTROL_OR_BIDI_TEST_RE.test(packId) || CONTROL_OR_BIDI_TEST_RE.test(rawBaseUrl)) return null;
   const norm = normalizeHostedPackBaseUrl(rawBaseUrl);
   if (!norm.ok) return null;
 

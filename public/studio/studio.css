@@ -1933,7 +1933,7 @@
 }
 
 .studio-art-preview[data-tone="warn"] {
-  border-color: var(--hold);
+  border-color: var(--error-fg);
 }
 
 .studio-art-preview[data-tone="error"] {
