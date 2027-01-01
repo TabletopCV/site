@@ -9,7 +9,9 @@ import {
   type PackManifestV1,
   type Point,
   type Quad,
+  resolvePackCardArtUrl,
   UNIVERSAL_MODEL_PROFILE,
+  validatePackArtTemplate,
   validatePackManifest,
 } from "@tabletopcv/core";
 import { pointInQuad } from "@tabletopcv/core/experimental";
@@ -760,6 +762,126 @@ export function serializeCorrectionsForExport(corrections: CardCorrectionMap): A
   return rows;
 }
 
+export const MAX_IMPORTED_CORRECTIONS_BYTES = 2 * 1024 * 1024;
+export const MAX_IMPORTED_CORRECTIONS_COUNT = 2000;
+const MAX_CORRECTION_CARD_ID_LENGTH = 128;
+
+export interface ImportedCorrectionsResult {
+  readonly corrections: Map<string, CardCorrection>;
+  readonly appliedCount: number;
+  readonly skippedCount: number;
+}
+
+function validateCorrectionCardId(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_CORRECTION_CARD_ID_LENGTH) return null;
+  if (CONTROL_OR_BIDI_RE.test(trimmed)) return null;
+  if (FORBIDDEN_RECORD_KEYS.has(trimmed)) return null;
+  return trimmed;
+}
+
+/**
+ * Parse and defensively validate a saved Replay or Frame JSON payload's `corrections` array
+ * so user card fixes and false-hit dismissals round-trip cleanly into Studio.
+ */
+export function parseImportedCorrectionsJson(rawText: string): ImportedCorrectionsResult {
+  if (rawText.length > MAX_IMPORTED_CORRECTIONS_BYTES) {
+    throw new Error("Fixes JSON file is too large (maximum 2 MB).");
+  }
+  if (new TextEncoder().encode(rawText).byteLength > MAX_IMPORTED_CORRECTIONS_BYTES) {
+    throw new Error("Fixes JSON file is too large (maximum 2 MB).");
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new Error("Could not parse this JSON file.");
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Fixes JSON must be an object containing a corrections array.");
+  }
+  const root = parsed as Record<string, unknown>;
+  if (!Object.hasOwn(root, "corrections") || !Array.isArray(root.corrections)) {
+    throw new Error("No corrections array found in this JSON file.");
+  }
+  const rows = root.corrections;
+  if (rows.length === 0) {
+    throw new Error("No card fixes found in this JSON file.");
+  }
+  if (rows.length > MAX_IMPORTED_CORRECTIONS_COUNT) {
+    throw new Error(`Fixes JSON contains too many entries (maximum ${MAX_IMPORTED_CORRECTIONS_COUNT.toLocaleString()}).`);
+  }
+
+  const corrections = new Map<string, CardCorrection>();
+  let skippedCount = 0;
+
+  for (const item of rows) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      skippedCount += 1;
+      continue;
+    }
+    const row = item as Record<string, unknown>;
+    const originalCardId = validateCorrectionCardId(row.originalCardId);
+    if (!originalCardId) {
+      skippedCount += 1;
+      continue;
+    }
+    const kind = row.kind;
+    if (kind !== "replace" && kind !== "dismiss") {
+      skippedCount += 1;
+      continue;
+    }
+    const cleanedOriginalName =
+      typeof row.originalName === "string" ? sanitizeCustomCardName(row.originalName) : "";
+    const originalName = cleanedOriginalName || originalCardId;
+
+    if (kind === "dismiss") {
+      corrections.set(originalCardId, {
+        kind: "dismiss",
+        originalCardId,
+        originalName,
+      });
+      continue;
+    }
+
+    const targetName =
+      typeof row.targetName === "string" ? sanitizeCustomCardName(row.targetName) : "";
+    if (!targetName || typeof row.targetCardId !== "string") {
+      skippedCount += 1;
+      continue;
+    }
+    const rawTargetId = row.targetCardId.trim();
+    const targetCardId =
+      rawTargetId === "CUSTOM" || isCustomCardId(rawTargetId)
+        ? makeCustomCardId(originalCardId)
+        : validateCorrectionCardId(rawTargetId);
+    if (!targetCardId) {
+      skippedCount += 1;
+      continue;
+    }
+
+    corrections.set(originalCardId, {
+      kind: "replace",
+      originalCardId,
+      originalName,
+      targetCardId,
+      targetName,
+    });
+  }
+
+  if (corrections.size === 0) {
+    throw new Error("No valid card fixes found in this JSON file.");
+  }
+  return {
+    corrections,
+    appliedCount: corrections.size,
+    skippedCount,
+  };
+}
+
 /** Format a clean plain-text card list for still-photo copy export. */
 export function formatCardListText(
   boxes: readonly { readonly cardId: string | null; readonly name: string | null }[],
@@ -1126,6 +1248,229 @@ export function shareLinkForHostedBaseUrl(rawBaseUrl: string): HostedPackShareLi
     ok: true,
     manifestUrl: norm.manifestUrl,
     shareUrl: buildHostedPackShareUrl(norm.manifestUrl),
+  };
+}
+
+export interface PackSampleCard {
+  readonly id: string;
+  readonly name: string;
+  readonly externalIds?: Readonly<Record<string, string>>;
+}
+
+export type ArtTemplatePreviewResult =
+  | { readonly state: "empty" }
+  | { readonly state: "invalid"; readonly message: string }
+  | {
+      readonly state: "valid" | "warning";
+      readonly resolvedUrl: string | null;
+      readonly sampleCardLabel: string | null;
+      readonly sampleIndex: number;
+      readonly sampleCount: number;
+      readonly missingExtKeys: readonly string[];
+      readonly message: string;
+    };
+
+export interface HostingCommandSnippet {
+  readonly label: string;
+  readonly command: string;
+  readonly hint: string;
+}
+
+const SAFE_ART_EXT_KEY_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,39}$/;
+const ART_EXT_REF_RE = /\{ext\.([a-zA-Z][a-zA-Z0-9_]{0,39})(?::\d+:\d+)?\}/g;
+const SAFE_HF_SEG_RE = /^[A-Za-z0-9._-]+$/;
+
+/** Collect sorted unique `externalIds` keys valid for `{ext.<key>}` art URL templates. */
+export function collectPackExternalIdKeys(cards: readonly PackSampleCard[]): string[] {
+  const keys = new Set<string>();
+  for (const card of cards) {
+    const ext = card.externalIds;
+    if (!ext || typeof ext !== "object") continue;
+    for (const key of Object.keys(ext)) {
+      if (FORBIDDEN_RECORD_KEYS.has(key) || !SAFE_ART_EXT_KEY_RE.test(key)) continue;
+      if (typeof ext[key] === "string" && ext[key].length > 0) {
+        keys.add(key);
+      }
+    }
+  }
+  return [...keys].sort();
+}
+
+/**
+ * Validate a card art URL template against `@tabletopcv/core` and preview the resolved HTTPS
+ * URL for a built pack card without performing any network requests.
+ */
+export function previewArtTemplateForPack(
+  rawTemplate: string,
+  sampleCards: readonly PackSampleCard[],
+  sampleIndex = 0,
+): ArtTemplatePreviewResult {
+  const template = rawTemplate.trim();
+  if (!template) return { state: "empty" };
+
+  const issue = validatePackArtTemplate(template, "art.urlTemplate");
+  if (issue !== null) {
+    return { state: "invalid", message: issue.message };
+  }
+
+  const referencedKeys: string[] = [];
+  const seenKeys = new Set<string>();
+  for (const match of template.matchAll(ART_EXT_REF_RE)) {
+    const key = match[1]!;
+    if (!seenKeys.has(key)) {
+      seenKeys.add(key);
+      referencedKeys.push(key);
+    }
+  }
+
+  if (sampleCards.length === 0) {
+    return {
+      state: "valid",
+      resolvedUrl: null,
+      sampleCardLabel: null,
+      sampleIndex: 0,
+      sampleCount: 0,
+      missingExtKeys: [],
+      message: "Template syntax is valid. Build a pack to preview a resolved sample URL.",
+    };
+  }
+
+  const safeIdx = Number.isFinite(sampleIndex) ? Math.trunc(sampleIndex) : 0;
+  const idx = ((safeIdx % sampleCards.length) + sampleCards.length) % sampleCards.length;
+  const card = sampleCards[idx]!;
+  const sampleCardLabel = card.name && card.name !== card.id ? `${card.name} (${card.id})` : card.id;
+
+  const missingExtKeys: string[] = [];
+  const coverageNotes: string[] = [];
+  for (const key of referencedKeys) {
+    let haveCount = 0;
+    for (const c of sampleCards) {
+      const ext = c.externalIds;
+      if (ext && Object.hasOwn(ext, key) && typeof ext[key] === "string" && ext[key].length > 0) {
+        haveCount += 1;
+      }
+    }
+    const sampleHasKey = Boolean(
+      card.externalIds &&
+        Object.hasOwn(card.externalIds, key) &&
+        typeof card.externalIds[key] === "string" &&
+        card.externalIds[key].length > 0,
+    );
+    if (!sampleHasKey) missingExtKeys.push(key);
+    if (haveCount < sampleCards.length) {
+      coverageNotes.push(`${haveCount} of ${sampleCards.length} cards have ${key}`);
+    }
+  }
+
+  const candidateUrl = resolvePackCardArtUrl(
+    { mode: "template", urlTemplate: template, attribution: "Preview" },
+    { id: card.id, ...(card.externalIds ? { externalIds: { ...card.externalIds } } : {}) },
+  );
+  let resolvedUrl: string | null = null;
+  if (candidateUrl) {
+    const safeUrl = safeHttpsUrl(candidateUrl, 2048);
+    if (safeUrl && validatePackHttpsUrl(safeUrl, "art.urlTemplate", { maxLength: 2048, forbidOnnx: true }) === null) {
+      resolvedUrl = safeUrl;
+    }
+  }
+
+  if (!resolvedUrl) {
+    const detail = coverageNotes.length > 0
+      ? coverageNotes.join("; ")
+      : `Could not resolve placeholders for ${sampleCardLabel}`;
+    return {
+      state: "warning",
+      resolvedUrl: null,
+      sampleCardLabel,
+      sampleIndex: idx,
+      sampleCount: sampleCards.length,
+      missingExtKeys,
+      message: `Template syntax is valid, but ${detail}.`,
+    };
+  }
+
+  if (coverageNotes.length > 0) {
+    return {
+      state: "warning",
+      resolvedUrl,
+      sampleCardLabel,
+      sampleIndex: idx,
+      sampleCount: sampleCards.length,
+      missingExtKeys,
+      message: `Valid template, but ${coverageNotes.join("; ")}.`,
+    };
+  }
+
+  return {
+    state: "valid",
+    resolvedUrl,
+    sampleCardLabel,
+    sampleIndex: idx,
+    sampleCount: sampleCards.length,
+    missingExtKeys: [],
+    message: "Valid template. Open the sample link to verify it loads in your browser.",
+  };
+}
+
+function shellSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+function isSafeHfSegment(seg: string): boolean {
+  return SAFE_HF_SEG_RE.test(seg) && seg !== "." && seg !== "..";
+}
+
+/**
+ * Build a copyable shell upload command snippet for a validated hosted Pack v1 URL.
+ * Rejects control characters and strictly single-quotes all dynamic arguments.
+ */
+export function buildHostingCommandSnippets(packId: string, rawBaseUrl: string): HostingCommandSnippet | null {
+  if (CONTROL_OR_BIDI_RE.test(packId) || CONTROL_OR_BIDI_RE.test(rawBaseUrl)) return null;
+  const norm = normalizeHostedPackBaseUrl(rawBaseUrl);
+  if (!norm.ok) return null;
+
+  const safePackId = slugifyPackId(packId);
+  const zipName = `${safePackId}-hosted-pack.zip`;
+  const dirName = `${safePackId}-hosted-pack`;
+  const unzipLine = `unzip -o ${shellSingleQuote(zipName)} -d ${shellSingleQuote(dirName)}`;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(norm.normalizedBase);
+  } catch {
+    return null;
+  }
+
+  if (parsed.hostname.toLowerCase() === "huggingface.co") {
+    const match = /^\/datasets\/([^/]+)\/([^/]+)\/resolve\/([^/]+)(?:\/(.*))?\/?$/.exec(parsed.pathname);
+    if (match) {
+      const owner = match[1]!;
+      const repo = match[2]!;
+      const revision = match[3]!;
+      const rawSubpath = (match[4] ?? "").replace(/^\/+|\/+$/g, "");
+      const subSegs = rawSubpath ? rawSubpath.split("/") : [];
+      if (
+        isSafeHfSegment(owner) &&
+        isSafeHfSegment(repo) &&
+        isSafeHfSegment(revision) &&
+        subSegs.every(isSafeHfSegment)
+      ) {
+        const repoId = `${owner}/${repo}`;
+        const revFlag = revision !== "main" ? ` --revision ${shellSingleQuote(revision)}` : "";
+        const pathArg = rawSubpath ? ` ${shellSingleQuote(rawSubpath)}` : "";
+        return {
+          label: "Upload with Hugging Face CLI:",
+          command: `${unzipLine}\nhf upload --repo-type dataset${revFlag} ${shellSingleQuote(repoId)} ${shellSingleQuote(dirName)}${pathArg}`,
+          hint: "Run in your Downloads folder after signing in with hf auth login.",
+        };
+      }
+    }
+  }
+
+  return {
+    label: "Unzip and upload:",
+    command: `${unzipLine}\n# Upload tabletopcv-pack.json, catalog.json, and bank.bin from ${dirName}/ to ${norm.normalizedBase}`,
+    hint: "Keep all 3 files side by side in that public HTTPS folder.",
   };
 }
 

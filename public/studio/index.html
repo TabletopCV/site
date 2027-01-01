@@ -257,7 +257,7 @@
               </div>
 
               <!-- Compact Fixes Summary Bar (hidden until the user edits or hides a card) -->
-              <div class="studio-fix-bar" id="card-fix-summary-bar" hidden>
+              <div class="studio-fix-bar" id="card-fix-summary-bar" data-unsaved-fixes="false" hidden>
                 <span class="studio-fix-bar-text" id="card-fix-summary-text"></span>
                 <div class="studio-fix-bar-actions">
                   <button type="button" class="studio-link-btn" id="btn-fix-undo">Undo</button>
@@ -351,6 +351,8 @@
                 <div class="studio-export-links">
                   <button type="button" class="studio-link-btn" id="btn-export-csv" disabled>Download decklist CSV</button>
                   <button type="button" class="studio-link-btn" id="btn-export-json" disabled>Download replay JSON</button>
+                  <button type="button" class="studio-link-btn" id="btn-import-fixes">Import fixes</button>
+                  <input id="fixes-json-input" class="visually-hidden" type="file" accept=".json,application/json">
                 </div>
                 <p class="studio-export-note" id="export-note" role="status" aria-live="polite" hidden></p>
               </div>
@@ -492,8 +494,18 @@
                     <p class="studio-host-hint" id="pack-host-hint">Paste the public HTTPS folder URL where you will upload the 3 files (for example, https://you.github.io/my-game-pack/).</p>
                     <input id="pack-host-url" class="studio-input studio-host-input" type="url" placeholder="https://you.github.io/my-game-pack/" autocomplete="off" spellcheck="false" aria-describedby="pack-host-hint" aria-invalid="false">
                     <label class="studio-host-label" for="pack-host-art-template">Card art URL template (optional)</label>
-                    <p class="studio-host-hint" id="pack-host-art-hint">Public HTTPS image URL with <code>{cardId}</code> (for example, https://cdn.example.com/cards/{cardId}.webp) so viewers see full card artwork on hover.</p>
-                    <input id="pack-host-art-template" class="studio-input studio-host-input" type="text" placeholder="https://cdn.example.com/cards/{cardId}.webp" autocomplete="off" spellcheck="false" aria-describedby="pack-host-art-hint">
+                    <p class="studio-host-hint" id="pack-host-art-hint">Public HTTPS image URL with <code>{cardId}</code> or <code>{ext.key}</code> (for example, https://cdn.example.com/cards/{cardId}.webp) so viewers see full card artwork on hover.</p>
+                    <input id="pack-host-art-template" class="studio-input studio-host-input" type="text" placeholder="https://cdn.example.com/cards/{cardId}.webp" autocomplete="off" spellcheck="false" aria-describedby="pack-host-art-hint" aria-invalid="false">
+                    <div class="studio-art-chips" id="pack-host-art-chips" role="group" aria-label="Insert card art URL placeholder"></div>
+                    <div class="studio-art-preview" id="pack-host-art-preview" data-tone="ready" hidden>
+                      <div class="studio-art-preview-head">
+                        <span class="studio-art-preview-status" id="pack-host-art-status"></span>
+                        <button type="button" class="studio-link-btn studio-art-cycle-btn" id="btn-art-preview-next" hidden>Try another card</button>
+                      </div>
+                      <p class="studio-art-preview-card" id="pack-host-art-card" hidden></p>
+                      <code class="studio-art-preview-url" id="pack-host-art-url" hidden></code>
+                      <a class="studio-art-test-link" id="pack-host-art-test-link" target="_blank" rel="noopener noreferrer" hidden>Open sample art in new tab</a>
+                    </div>
                     <label class="studio-host-label" for="pack-host-art-attribution">Art credit (optional)</label>
                     <input id="pack-host-art-attribution" class="studio-input studio-host-input" type="text" maxlength="80" placeholder="Card art via your community database" autocomplete="off" spellcheck="false">
                     <p class="studio-inline-error studio-host-error" id="pack-host-error" hidden></p>
@@ -525,6 +537,20 @@
                           <span class="copy-tip" role="status"></span>
                         </span>
                         <pre tabindex="0"><code id="pack-host-manifest-url"></code></pre>
+                      </div>
+                      <div class="studio-host-cmd-box" id="pack-host-cmd-box" hidden>
+                        <p class="studio-host-result-label" id="pack-host-cmd-label">Upload command:</p>
+                        <div class="code-block copyable studio-host-url-block">
+                          <span class="copy">
+                            <button type="button" class="copy-button" id="btn-copy-host-cmd" command="--copy" commandfor="pack-host-cmd" aria-label="Copy upload command">
+                              <svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>
+                              <svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>
+                            </button>
+                            <span class="copy-tip" role="status"></span>
+                          </span>
+                          <pre tabindex="0"><code id="pack-host-cmd"></code></pre>
+                        </div>
+                        <p class="studio-host-hint" id="pack-host-cmd-hint" hidden></p>
                       </div>
                       <ol class="studio-host-steps">
                         <li>Unzip the download and upload <code>tabletopcv-pack.json</code>, <code>catalog.json</code>, and <code>bank.bin</code> together into that public HTTPS folder (GitHub Pages or Hugging Face Datasets).</li>

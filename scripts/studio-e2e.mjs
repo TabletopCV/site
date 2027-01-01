@@ -1127,6 +1127,105 @@ async function run() {
         5_000,
       );
 
+      // Unsaved card fixes guard transitions (data-unsaved-fixes attribute).
+      await regEval(`(() => {
+        document.getElementById("btn-fix-card").click();
+        const input = document.getElementById("card-fix-input");
+        input.value = "Corrected";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      })()`);
+      await waitFor(
+        () => regEval(`document.getElementById("card-fix-summary-bar").dataset.unsavedFixes === "true"`),
+        "data-unsaved-fixes becomes true after applying a fix",
+        5_000,
+      );
+      await regEval(`document.getElementById("btn-export-json").click()`);
+      await waitFor(
+        () => regEval(`document.getElementById("card-fix-summary-bar").dataset.unsavedFixes === "false"`),
+        "data-unsaved-fixes becomes false after replay JSON export",
+        5_000,
+      );
+      await regEval(`document.getElementById("btn-fix-reset").click()`);
+      await waitFor(
+        () => regEval(`document.getElementById("card-fix-summary-bar").dataset.unsavedFixes === "false" && document.getElementById("timeline-list").textContent.includes("Card One")`),
+        "data-unsaved-fixes stays false after reset",
+        5_000,
+      );
+      await regEval(`document.getElementById("btn-fix-undo").click()`);
+      await waitFor(
+        () => regEval(`document.getElementById("card-fix-summary-bar").dataset.unsavedFixes === "true" && document.getElementById("timeline-list").textContent.includes("Corrected Ace")`),
+        "data-unsaved-fixes becomes true after undo restores fix",
+        5_000,
+      );
+      await regEval(`document.getElementById("btn-fix-reset").click()`);
+      await waitFor(
+        () => regEval(`document.getElementById("card-fix-summary-bar").dataset.unsavedFixes === "false" && document.getElementById("timeline-list").textContent.includes("Card One")`),
+        "data-unsaved-fixes returns to false after final reset",
+        5_000,
+      );
+
+      // Replay JSON fixes re-import restores both catalog and custom fixes with zero CUSTOM: leak, and 1-click Undo reverts cleanly.
+      const importCatalogCheck = await regEval(`(() => {
+        const dt = new DataTransfer();
+        const payload = JSON.stringify({
+          game: "Riftbound",
+          corrections: [
+            { kind: "replace", originalCardId: "CARD-1", originalName: "Card One", targetCardId: "CARD-2", targetName: "Corrected Ace" },
+            { kind: "replace", originalCardId: "OTHER-9", originalName: "Other Nine", targetCardId: "CUSTOM", targetName: "Custom Foil" }
+          ]
+        });
+        dt.items.add(new File([payload], "replay.json", { type: "application/json" }));
+        const inp = document.getElementById("fixes-json-input");
+        inp.files = dt.files;
+        inp.dispatchEvent(new Event("change", { bubbles: true }));
+        return true;
+      })()`);
+      assert(importCatalogCheck === true, "triggered catalog+custom replay JSON import");
+      await waitFor(
+        () => regEval(`document.getElementById("timeline-list").textContent.includes("Corrected Ace") && document.getElementById("card-fix-summary-text").textContent.includes("2 cards fixed") && document.getElementById("card-fix-summary-bar").dataset.unsavedFixes === "true"`),
+        "imported catalog+custom fixes applied to timeline and summary bar",
+        5_000,
+      );
+      await regEval(`(() => {
+        const dt = new DataTransfer();
+        const payload = JSON.stringify({
+          game: "Riftbound",
+          corrections: [
+            { kind: "replace", originalCardId: "CARD-1", originalName: "Card One", targetCardId: "CUSTOM", targetName: "Imported Custom Card" }
+          ]
+        });
+        dt.items.add(new File([payload], "custom-replay.json", { type: "application/json" }));
+        const inp = document.getElementById("fixes-json-input");
+        inp.files = dt.files;
+        inp.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await waitFor(
+        () => regEval(`document.getElementById("selected-card-name").textContent === "Imported Custom Card"`),
+        "imported custom fix applied to active card",
+        5_000,
+      );
+      const customImportUi = await regEval(`({
+        meta: document.getElementById("selected-card-meta").textContent || "",
+        timeline: document.getElementById("timeline-list").textContent || "",
+      })`);
+      assert(
+        !customImportUi.meta.includes("CUSTOM:") && !customImportUi.timeline.includes("CUSTOM:"),
+        `Imported custom fix must never leak internal CUSTOM: prefix: ${JSON.stringify(customImportUi)}`,
+      );
+      await regEval(`document.getElementById("btn-fix-undo").click()`);
+      await waitFor(
+        () => regEval(`document.getElementById("selected-card-name").textContent === "Corrected Ace"`),
+        "1-click undo reverts imported custom fix back to prior imported fixes",
+        5_000,
+      );
+      await regEval(`document.getElementById("btn-fix-undo").click()`);
+      await waitFor(
+        () => regEval(`document.getElementById("timeline-list").textContent.includes("Card One")`),
+        "second undo reverts import back to original detections",
+        5_000,
+      );
+
       // Pause/play via custom transport button works cleanly.
       await regEval(`document.getElementById("btn-play-pause").click()`);
       await waitFor(() => regEval(`document.getElementById("analyze-video").paused`), "custom play/pause button pauses video", 5_000);
@@ -1394,7 +1493,25 @@ async function run() {
                     cardCount: 1,
                     bankSize: 16,
                     sha256: "abcdef0123456789",
-                    metadata: { key: "built", label: "Demo", cardCount: 1, ep: "wasm", artTemplate: null, namesEntries: [], externalIdsEntries: [] },
+                    metadata: {
+                      key: "built",
+                      label: "Demo",
+                      cardCount: 2,
+                      ep: "wasm",
+                      artTemplate: null,
+                      namesEntries: [["CARD-1", "First Card"], ["CARD-2", "Second Card"]],
+                      externalIdsEntries: [["CARD-1", { scryfallId: "abc-111" }]],
+                    },
+                    zipBytes: new ArrayBuffer(8),
+                  } });
+                }, 15);
+              } else if (m.type === "buildHostedZip") {
+                setTimeout(() => {
+                  for (const f of this.l.message || []) f({ data: {
+                    type: "hostedZipDone",
+                    requestId: m.requestId,
+                    packId: "demo",
+                    manifestUrl: m.baseUrl.replace(/\\/+$/, "") + "/tabletopcv-pack.json",
                     zipBytes: new ArrayBuffer(8),
                   } });
                 }, 15);
@@ -1457,6 +1574,49 @@ async function run() {
       assert(shareCheck.validText === expectedShare, `Expected share URL ${expectedShare}, got ${shareCheck.validText}`);
       assert(shareCheck.copied.length === 1 && shareCheck.copied[0] === expectedShare, `Expected copy button to copy ${expectedShare}, got ${JSON.stringify(shareCheck.copied)}`);
       assert(shareCheck.invalidHidden === true && shareCheck.invalidText === "", "Share link box must hide and clear for insecure hosting URL");
+
+      // Verify art template placeholder chips, live preview, card cycling, safe link, and HF upload command snippet.
+      const artCheck = await bEval(`(() => {
+        const chips = Array.from(document.querySelectorAll("#pack-host-art-chips button")).map((b) => b.textContent);
+        const tpl = document.getElementById("pack-host-art-template");
+        tpl.value = "https://cards.scryfall.io/normal/";
+        const extChip = Array.from(document.querySelectorAll("#pack-host-art-chips button")).find((b) => b.textContent === "{ext.scryfallId}");
+        extChip.click();
+        tpl.value = tpl.value + ".jpg";
+        tpl.dispatchEvent(new Event("input", { bubbles: true }));
+        const firstUrl = document.getElementById("pack-host-art-url").textContent || "";
+        const firstHref = document.getElementById("pack-host-art-test-link").getAttribute("href");
+        const firstStatus = document.getElementById("pack-host-art-status").textContent || "";
+        document.getElementById("btn-art-preview-next").click();
+        const secondLinkHidden = document.getElementById("pack-host-art-test-link").hidden;
+        tpl.value = "http://insecure.example/{cardId}.jpg";
+        tpl.dispatchEvent(new Event("input", { bubbles: true }));
+        const invalidTone = document.getElementById("pack-host-art-preview").dataset.tone;
+        const invalidHref = document.getElementById("pack-host-art-test-link").getAttribute("href");
+        tpl.value = "https://cdn.example.com/cards/{cardId}.webp";
+        tpl.dispatchEvent(new Event("input", { bubbles: true }));
+        return { chips, firstUrl, firstHref, firstStatus, secondLinkHidden, invalidTone, invalidHref };
+      })()`);
+      assert(artCheck.chips.includes("{cardId}") && artCheck.chips.includes("{ext.scryfallId}"), `Expected placeholder chips, got ${JSON.stringify(artCheck.chips)}`);
+      assert(artCheck.firstUrl === "https://cards.scryfall.io/normal/abc-111.jpg", `Unexpected resolved art URL: ${artCheck.firstUrl}`);
+      assert(artCheck.firstHref === "https://cards.scryfall.io/normal/abc-111.jpg", `Unexpected test link href: ${artCheck.firstHref}`);
+      assert(artCheck.firstStatus.includes("1 of 2 cards have scryfallId"), `Expected coverage warning, got: ${artCheck.firstStatus}`);
+      assert(artCheck.secondLinkHidden === true, "Test link must hide when cycled card lacks externalId");
+      assert(artCheck.invalidTone === "error" && artCheck.invalidHref === null, `Invalid template must show error tone and clear href: ${JSON.stringify(artCheck)}`);
+
+      await bEval(`(() => {
+        const input = document.getElementById("pack-host-url");
+        input.value = "https://huggingface.co/datasets/you/demo-pack/resolve/main/";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        document.getElementById("btn-download-hosted-zip").click();
+      })()`);
+      await waitFor(
+        () => bEval(`!document.getElementById("pack-host-cmd-box").hidden`),
+        "upload command snippet shown after hosted zip export",
+        5_000,
+      );
+      const cmdText = await bEval(`document.getElementById("pack-host-cmd").textContent || ""`);
+      assert(cmdText.includes("hf upload --repo-type dataset 'you/demo-pack' 'demo-hosted-pack'"), `Unexpected HF command snippet: ${cmdText}`);
       const afterCrash = await bEval(`(() => {
         window.__crashWorkers[0].crash();
         return {
