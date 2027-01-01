@@ -13,6 +13,7 @@ import {
   validatePackManifest,
 } from "@tabletopcv/core";
 import { pointInQuad } from "@tabletopcv/core/experimental";
+import { validatePackHttpsUrl } from "@tabletopcv/core/internal";
 
 export const VIDEO_CONTROLS_BAND_PX = 72;
 export const MIN_LOOP_DELAY_MS = 250;
@@ -711,13 +712,24 @@ function rawBaseUrlHasTraversal(rawUrl: string): boolean {
   return false;
 }
 
-/**
- * Rewrite an in-memory local Pack v1 manifest for static HTTPS hosting, validate the remote
- * manifest with `@tabletopcv/core` (`universal-v0.24`), and re-zip the 3 pack files with zero
- * re-embedding.
- */
-export function buildHostedPackZipFromLocal(input: BuildHostedPackZipInput): BuildHostedPackZipResult {
-  const raw = input.baseUrl.trim();
+export const PACKS_INSTALL_PAGE_URL = "https://tabletop.cv/packs/";
+
+export type NormalizedHostedPackBase =
+  | { readonly ok: true; readonly normalizedBase: string; readonly manifestUrl: string }
+  | { readonly ok: false; readonly error: string };
+
+export type HostedPackShareLinkResult =
+  | { readonly ok: true; readonly manifestUrl: string; readonly shareUrl: string }
+  | { readonly ok: false; readonly error: string };
+
+/** Build the shareable https://tabletop.cv/packs/?install=... handoff URL for a hosted manifest. */
+export function buildHostedPackShareUrl(manifestUrl: string): string {
+  return `${PACKS_INSTALL_PAGE_URL}?install=${encodeURIComponent(manifestUrl)}`;
+}
+
+/** Validate and normalize a static HTTPS hosting folder URL for a hosted Pack v1 bundle. */
+export function normalizeHostedPackBaseUrl(rawUrl: string): NormalizedHostedPackBase {
+  const raw = rawUrl.trim();
   if (!raw) {
     return {
       ok: false,
@@ -779,6 +791,35 @@ export function buildHostedPackZipFromLocal(input: BuildHostedPackZipInput): Bui
     ? trimmedPath.slice(0, -"/tabletopcv-pack.json".length).replace(/\/+$/, "")
     : trimmedPath;
   const normalizedBase = `${parsed.origin}${withoutManifest}/`;
+  const manifestUrl = `${normalizedBase}tabletopcv-pack.json`;
+
+  const packUrlErr = validatePackHttpsUrl(manifestUrl, "baseUrl", { forbidOnnx: true });
+  if (packUrlErr) {
+    return { ok: false, error: `Could not create hosted pack: ${packUrlErr.message}` };
+  }
+  return { ok: true, normalizedBase, manifestUrl };
+}
+
+/** Compute the normalized manifest URL and ready-to-share viewer install link for a base URL. */
+export function shareLinkForHostedBaseUrl(rawBaseUrl: string): HostedPackShareLinkResult {
+  const norm = normalizeHostedPackBaseUrl(rawBaseUrl);
+  if (!norm.ok) return norm;
+  return {
+    ok: true,
+    manifestUrl: norm.manifestUrl,
+    shareUrl: buildHostedPackShareUrl(norm.manifestUrl),
+  };
+}
+
+/**
+ * Rewrite an in-memory local Pack v1 manifest for static HTTPS hosting, validate the remote
+ * manifest with `@tabletopcv/core` (`universal-v0.24`), and re-zip the 3 pack files with zero
+ * re-embedding.
+ */
+export function buildHostedPackZipFromLocal(input: BuildHostedPackZipInput): BuildHostedPackZipResult {
+  const norm = normalizeHostedPackBaseUrl(input.baseUrl);
+  if (!norm.ok) return norm;
+  const { normalizedBase, manifestUrl } = norm;
 
   const bank = input.manifest.banks[0];
   if (!bank) {
@@ -787,7 +828,6 @@ export function buildHostedPackZipFromLocal(input: BuildHostedPackZipInput): Bui
 
   const catalogUrl = `${normalizedBase}catalog.json`;
   const bankUrl = `${normalizedBase}bank.bin`;
-  const manifestUrl = `${normalizedBase}tabletopcv-pack.json`;
 
   const rawArtTpl = (input.artUrlTemplate ?? "").trim();
   let artSection:

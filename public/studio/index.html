@@ -473,6 +473,20 @@
                     <div class="studio-host-actions">
                       <button type="button" class="btn" id="btn-download-hosted-zip">Download Hosted Pack (.zip)</button>
                     </div>
+                    <div class="studio-host-share-box" id="pack-host-share-box" hidden>
+                      <p class="studio-host-result-label">Viewer install link (ready to share after uploading):</p>
+                      <div class="code-block copyable studio-host-url-block">
+                        <span class="copy">
+                          <button type="button" class="copy-button" id="btn-copy-share-url" command="--copy" commandfor="pack-host-share-url" aria-label="Copy viewer install link">
+                            <svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>
+                            <svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>
+                          </button>
+                          <span class="copy-tip" role="status"></span>
+                        </span>
+                        <pre tabindex="0"><code id="pack-host-share-url"></code></pre>
+                      </div>
+                      <p class="studio-host-hint">Viewers open this link to install your pack in Chrome in one click or get the extension first.</p>
+                    </div>
                     <div class="studio-host-result" id="pack-host-result" hidden>
                       <p class="studio-host-result-label">URL to test and share after uploading:</p>
                       <div class="code-block copyable studio-host-url-block">
@@ -488,7 +502,7 @@
                       <ol class="studio-host-steps">
                         <li>Unzip the download and upload <code>tabletopcv-pack.json</code>, <code>catalog.json</code>, and <code>bank.bin</code> together into that public HTTPS folder (GitHub Pages or Hugging Face Datasets).</li>
                         <li>Once uploaded, load this URL in Chrome Pack Manager and test a known card.</li>
-                        <li>Share this pack URL with your community alongside <code>https://tabletop.cv/extension</code>.</li>
+                        <li>Share the <code>https://tabletop.cv/packs/?install=...</code> viewer install link above so viewers can add it in one click (or grab the Chrome extension first).</li>
                       </ol>
                       <p class="studio-host-result-link"><a href="/packs/#extension">What your viewers do</a></p>
                     </div>

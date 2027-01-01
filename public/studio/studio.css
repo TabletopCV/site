@@ -1695,6 +1695,15 @@
   margin-top: 2px;
 }
 
+.studio-host-share-box {
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .studio-host-result {
   margin-top: 6px;
   padding-top: 12px;

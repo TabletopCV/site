@@ -1944,6 +1944,127 @@ h2 {
 }
 
 /* ---- Game Packs page (/packs/) -------------------------------------------- */
+.pack-handoff-wrap {
+  padding: 28px 0 0;
+}
+
+.pack-handoff-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 22px 24px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+  border: 1.5px solid var(--keyline);
+  border-left: 4px solid var(--lock);
+}
+
+.pack-handoff-card[data-state="invalid"] {
+  border-color: var(--error-fg);
+  border-left-color: var(--hold);
+}
+
+.pack-handoff-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+}
+
+.pack-handoff-head h2 {
+  margin: 0;
+  color: var(--fg);
+  font-family: var(--display);
+  font-size: 1.35rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.pack-badge[data-tone="valid"] {
+  background: var(--lock);
+  border-color: var(--ink);
+  color: var(--ink);
+}
+
+.pack-badge[data-tone="invalid"] {
+  background: transparent;
+  border-color: var(--error-fg);
+  color: var(--error-fg);
+}
+
+.pack-handoff-desc {
+  margin: 0;
+  max-width: 72ch;
+  color: var(--fg-2);
+  font-size: 0.9375rem;
+  line-height: 1.52;
+}
+
+.pack-handoff-meta {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-page);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 18px;
+}
+
+.pack-handoff-meta > div {
+  display: contents;
+}
+
+.pack-handoff-meta dt {
+  color: var(--fg-3);
+  font-family: var(--mono);
+  font-size: 0.71875rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  align-self: baseline;
+  white-space: nowrap;
+}
+
+.pack-handoff-meta dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--fg);
+  font-size: 0.875rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.pack-handoff-meta code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font-family: var(--mono);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 600px) {
+  .pack-handoff-card {
+    padding: 18px;
+  }
+  .pack-handoff-meta {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  .pack-handoff-meta > div {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .pack-handoff-meta > div + div {
+    margin-top: 8px;
+  }
+}
+
 .packs-hero {
   padding-bottom: 34px;
 }
@@ -2197,6 +2318,17 @@ h2 {
 .pack-status[data-tone="warn"] {
   border-color: var(--error-fg);
   color: var(--error-fg);
+}
+
+.pack-status a {
+  color: var(--link);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: var(--link-underline);
+}
+
+.pack-status a:hover {
+  text-decoration-color: var(--link);
 }
 
 .pack-disclaimer {

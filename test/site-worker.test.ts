@@ -951,7 +951,8 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(packsHtml).toContain("Watch on YouTube &amp; Twitch.");
     expect(packsHtml).toContain("Watching a stream");
     expect(packsHtml).toContain("Bringing your own game");
-    expect(packsHtml).toContain("https://tabletop.cv/extension");
+    expect(packsHtml).toContain("https://tabletop.cv/packs/?install=");
+    expect(packsHtml).not.toContain("alongside <code>https://tabletop.cv/extension</code>");
     expect(packsHtml).toContain("https://chromewebstore.google.com/detail/tabletopcv/hhlmlndaafgjmhbppodgmhebpjbpofaf");
     expect(packsHtml).toContain("https://github.com/TabletopCV/tabletopcv/tree/main/extension");
     expect(packsHtml).not.toContain("pre-store");
@@ -1429,8 +1430,15 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(studioTs).toContain("cdn.duelsight.com");
     expect(studioTs).toContain("5,880");
     const siteJsCheck = readFileSync(join(publicDir, "site.js"), "utf-8");
-    expect(siteJsCheck).toContain("Open Pack Manager in Chrome and paste it, or pass it to tabletopcv serve.");
+    expect(siteJsCheck).toContain("Open TabletopCV Pack Manager in Chrome and paste it.");
+    expect(siteJsCheck).not.toContain("pass it to tabletopcv serve");
+    expect(siteJsCheck).toContain('const TABLETOPCV_EXTENSION_ID = "hhlmlndaafgjmhbppodgmhebpjbpofaf";');
+    expect(siteJsCheck).toContain("pingExtension");
+    expect(siteJsCheck).toContain("validateInstallPackUrl");
     expect(siteJsCheck).not.toContain("EXT_ID_STORE");
+    expect(siteJsCheck).not.toContain("innerHTML");
+    expect(siteJsCheck).not.toContain("outerHTML");
+    expect(siteJsCheck).not.toContain("—");
     expect(siteJsCheck).toContain("Object.hasOwn(PACK_DIRECTORY");
     expect(siteJsCheck).toContain("response?.ok === true");
     expect(siteJsCheck).toContain("tabletopcv-demo-v024/resolve/6559a54e1a5aae57440b60dd542c310d7ff75661");
@@ -1440,6 +1448,22 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(siteJsCheck).toContain("19800");
     expect(siteJsCheck).toContain("5880");
     expect(siteJsCheck).toContain("3515");
+
+    expect(studioHtml).toContain('id="pack-host-share-box"');
+    expect(studioHtml).toContain('id="pack-host-share-url"');
+    expect(studioHtml).toContain('id="btn-copy-share-url" command="--copy" commandfor="pack-host-share-url"');
+    expect(studioTs).toContain("shareLinkForHostedBaseUrl");
+    expect(studioTs).toContain("updateHostedShareLinkPreview");
+
+    const builtPacksForHandoff = readFileSync(join(out, "packs", "index.html"), "utf-8");
+    expect(builtPacksForHandoff).toContain('id="pack-handoff"');
+    expect(builtPacksForHandoff).toContain('id="pack-handoff-install-btn"');
+    expect(builtPacksForHandoff).toContain('id="pack-handoff-store-link"');
+    expect(builtPacksForHandoff).toContain('id="pack-handoff-copy-btn"');
+    expect(builtPacksForHandoff).toContain('id="pack-handoff-check-btn"');
+    expect(builtPacksForHandoff).not.toMatch(/\sstyle="/i);
+    expect(builtPacksForHandoff).not.toMatch(/\sonclick="/i);
+    expect(builtPacksForHandoff).not.toContain("—");
 
     // Verify every top-level page shares the unified 3-group footer and credits Bushiroad alongside Riot Games, Pokemon, Bandai, and Konami.
     for (const rel of ["index.html", "packs/index.html", "privacy/index.html", "docs/index.html", "studio/index.html", "inspect/index.html"]) {

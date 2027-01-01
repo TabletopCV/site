@@ -10,6 +10,7 @@ import {
   adaptiveLoopDelayMs,
   applyCsvCatalogToCards,
   applyJsonCatalogToCards,
+  buildHostedPackShareUrl,
   buildHostedPackZipFromLocal,
   createCappedAbortableFetch,
   csvCell,
@@ -26,8 +27,10 @@ import {
   hitTestStageBoxes,
   isInVideoControlsBand,
   MIN_LOOP_DELAY_MS,
+  normalizeHostedPackBaseUrl,
   parseCsvRows,
   parseDecklistBoostLines,
+  shareLinkForHostedBaseUrl,
   parseSampleReplay,
   reconcileSelectedBoxIndex,
   safeHttpsUrl,
@@ -658,6 +661,50 @@ describe("studio-helpers", () => {
           artUrlTemplate: badTpl,
         });
         expect(bad.ok, `expected art template rejection for ${badTpl}`).toBe(false);
+      }
+    });
+  });
+
+  describe("hosted pack viewer share links", () => {
+    it("encodes normalized manifest URLs as https://tabletop.cv/packs/?install=... links", () => {
+      const manifestUrl = "https://you.github.io/my-game-pack/tabletopcv-pack.json";
+      expect(buildHostedPackShareUrl(manifestUrl)).toBe(
+        `https://tabletop.cv/packs/?install=${encodeURIComponent(manifestUrl)}`,
+      );
+
+      const norm = normalizeHostedPackBaseUrl("https://YOU.GITHUB.IO:443//hololive/TABLETOPCV-PACK.JSON");
+      expect(norm).toEqual({
+        ok: true,
+        normalizedBase: "https://you.github.io/hololive/",
+        manifestUrl: "https://you.github.io/hololive/tabletopcv-pack.json",
+      });
+
+      const share = shareLinkForHostedBaseUrl("https://example.com/hololive");
+      expect(share).toEqual({
+        ok: true,
+        manifestUrl: "https://example.com/hololive/tabletopcv-pack.json",
+        shareUrl: `https://tabletop.cv/packs/?install=${encodeURIComponent("https://example.com/hololive/tabletopcv-pack.json")}`,
+      });
+    });
+
+    it("rejects non-public, local, IP, HTTP, credentialed, and traversal hosting URLs", () => {
+      for (const bad of [
+        "",
+        "http://example.com/hololive/",
+        "https://localhost/hololive/",
+        "https://127.0.0.1/hololive/",
+        "https://[::1]/hololive/",
+        "https://box.local/hololive/",
+        "https://singlelabel/hololive/",
+        "https://user:pass@example.com/hololive/",
+        "https://@example.com/hololive/",
+        "https://example.com/hololive/../secret/",
+        "https://example.com/hololive/?foo=bar",
+        "https://example.com/hololive/#frag",
+        "javascript:alert(1)",
+      ]) {
+        const res = shareLinkForHostedBaseUrl(bad);
+        expect(res.ok, `expected share link rejection for ${JSON.stringify(bad)}`).toBe(false);
       }
     });
   });
