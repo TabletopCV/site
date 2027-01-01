@@ -286,8 +286,7 @@ vi.mock("@tabletopcv/core/experimental", async () => {
   };
 });
 
-vi.mock("@tabletopcv/core/internal", async () => {
-  const actual = await vi.importActual<typeof import("@tabletopcv/core/internal")>("@tabletopcv/core/internal");
+vi.mock("@tabletopcv/core/internal", () => {
   class MockDetector {
     readonly ep: string;
     constructor(ep: string) {
@@ -312,7 +311,6 @@ vi.mock("@tabletopcv/core/internal", async () => {
     async release(): Promise<void> {}
   }
   return {
-    ...actual,
     Detector: MockDetector,
     Embedder: MockEmbedder,
     PACK_LIMITS: {
@@ -322,6 +320,15 @@ vi.mock("@tabletopcv/core/internal", async () => {
       spatialBytes: 40 * 1024 * 1024,
     },
     spatialShapeMismatch: () => null,
+    validatePackHttpsUrl: (url: string, path: string) => {
+      try {
+        const parsed = new URL(url);
+        if (parsed.protocol !== "https:") return { code: "bad_url", path, message: "must use https://" };
+        return null;
+      } catch {
+        return { code: "bad_url", path, message: "invalid URL" };
+      }
+    },
   };
 });
 
@@ -1171,11 +1178,13 @@ describe("studio-worker", () => {
       boostLines: [],
       tableLayout: "2p_lr",
     });
+    let firstSessionId = "";
     const res1 = await w.waitFor((m) => "requestId" in m && m.requestId === 1 && m.type !== "progress");
     expect(res1.type).toBe("frameResult");
     if (res1.type === "frameResult") {
       expect(res1.tableLayout).toBe("2p_lr");
-      expect(res1.tableSessionId).toMatch(/^studio-\d+$/);
+      expect(res1.tableSessionId).toMatch(/^studio-[a-z0-9]+-\d+$/);
+      firstSessionId = res1.tableSessionId;
       const kinds = res1.newTableEvents.map((e) => e.kind);
       expect(kinds).toContain("table.layout");
       expect(kinds).toContain("card.entered");
@@ -1198,7 +1207,7 @@ describe("studio-worker", () => {
       expect(layoutRes.newTableEvents[0]!.kind).toBe("table.layout");
     }
 
-    // Reject unknown table layout strings cleanly.
+    // Reject unknown table layout strings cleanly on both setTableLayout and pushFrame.
     w.send({
       type: "setTableLayout",
       requestId: 3,
@@ -1207,6 +1216,53 @@ describe("studio-worker", () => {
     });
     const badLayout = await w.waitFor((m) => "requestId" in m && m.requestId === 3);
     expect(badLayout.type).toBe("error");
+
+    w.send({
+      type: "pushFrame",
+      requestId: 4,
+      sessionToken: 1,
+      target: { kind: "remote", key: "riftbound" },
+      width: 1000,
+      height: 600,
+      rgba: new ArrayBuffer(16),
+      tSec: 0.5,
+      boostLines: [],
+      tableLayout: "invalid_layout" as never,
+    });
+    const badFrameLayout = await w.waitFor((m) => "requestId" in m && m.requestId === 4);
+    expect(badFrameLayout.type).toBe("error");
+
+    // Reset scanner advances sessionToken and resets TableStateV2 with a fresh tableSessionId and seq=1.
+    w.send({ type: "resetScanner", sessionToken: 2 });
+
+    // Stale setTableLayout from an earlier sessionToken is ignored without mutating currentTableLayout.
+    w.send({
+      type: "setTableLayout",
+      requestId: 5,
+      sessionToken: 1,
+      layout: "solo",
+    });
+    const staleLayout = await w.waitFor((m) => "requestId" in m && m.requestId === 5);
+    expect(staleLayout.type).toBe("stale");
+
+    w.send({
+      type: "pushFrame",
+      requestId: 6,
+      sessionToken: 2,
+      target: { kind: "remote", key: "riftbound" },
+      width: 1000,
+      height: 600,
+      rgba: new ArrayBuffer(16),
+      tSec: 0,
+      boostLines: [],
+    });
+    const resAfterReset = await w.waitFor((m) => "requestId" in m && m.requestId === 6 && m.type !== "progress");
+    expect(resAfterReset.type).toBe("frameResult");
+    if (resAfterReset.type === "frameResult") {
+      expect(resAfterReset.tableSessionId).not.toBe(firstSessionId);
+      expect(resAfterReset.tableLayout).toBe("2p_tb");
+      expect(resAfterReset.newTableEvents[0]!.seq).toBe(1);
+    }
   });
 
   it("propagates single-pass spatial.bin from buildPackStart to built engine and 4-file hosted ZIP", async () => {
@@ -1300,5 +1356,23 @@ describe("studio-worker", () => {
     const okReg = await w.waitFor((m) => "requestId" in m && m.requestId === 24 && m.type !== "progress");
     expect(okReg.type).toBe("packRegistered");
     expect(mockState.spatialAttachedCount).toBe(2);
+
+    // Reject oversized spatial.bin above PACK_LIMITS.spatialBytes before hashing.
+    const oversizedSpatial = new ArrayBuffer(40 * 1024 * 1024 + 1);
+    w.send({
+      type: "registerLocalPack",
+      requestId: 25,
+      sessionToken: 4,
+      manifestRaw: localPack.manifest as unknown as Record<string, unknown>,
+      catBytes: localPack.catBytes.buffer.slice(0),
+      bankBytes: localPack.bankBytes.buffer.slice(0),
+      spatialBytes: oversizedSpatial,
+      boostLines: [],
+    });
+    const overReg = await w.waitFor((m) => "requestId" in m && m.requestId === 25 && m.type !== "progress");
+    expect(overReg.type).toBe("error");
+    if (overReg.type === "error") {
+      expect(overReg.message).toMatch(/exceeds .* cap/i);
+    }
   });
 });

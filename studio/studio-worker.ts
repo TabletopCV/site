@@ -264,6 +264,10 @@ let activeScanner: CardAppearanceScanner | null = null;
 let activeTableState: TableStateV2 | null = null;
 let currentTableLayout: StudioTableLayout = "unset";
 let tableStateSessionSeq = 0;
+const WORKER_BOOT_ID =
+  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID().replace(/-/g, "").slice(0, 8)
+    : Math.random().toString(36).slice(2, 10) || "boot0001";
 let lastBoostKey = "";
 let lastBoostIds = new Set<string>();
 let lastBoostSummary: BoostSummary = { totalLines: 0, matchedLines: 0, boostedCount: 0 };
@@ -1403,7 +1407,10 @@ async function handlePushFrame(
     post({ type: "stale", requestId, sessionToken });
     return;
   }
-  if (requestedLayout !== undefined && isStudioTableLayout(requestedLayout)) {
+  if (requestedLayout !== undefined) {
+    if (!isStudioTableLayout(requestedLayout)) {
+      throw new Error(`Unsupported table layout ${JSON.stringify(requestedLayout)}.`);
+    }
     currentTableLayout = requestedLayout;
   }
   const frameData = new Uint8ClampedArray(rgba);
@@ -1421,25 +1428,25 @@ async function handlePushFrame(
       });
       tableStateSessionSeq += 1;
       activeTableState = new TableStateV2(TableLayout.preset(currentTableLayout), {
-        sessionId: `studio-${tableStateSessionSeq}`,
+        sessionId: `studio-${WORKER_BOOT_ID}-${tableStateSessionSeq}`,
         emitSnapshots: false,
       });
     } else if (!activeTableState) {
       tableStateSessionSeq += 1;
       activeTableState = new TableStateV2(TableLayout.preset(currentTableLayout), {
-        sessionId: `studio-${tableStateSessionSeq}`,
+        sessionId: `studio-${WORKER_BOOT_ID}-${tableStateSessionSeq}`,
         emitSnapshots: false,
       });
     }
     const scanner = activeScanner;
     const tableState = activeTableState;
+    const step = await scanner.push({ data: frameData, width, height }, tSec);
+    if (isStale(sessionToken) || activeScanner !== scanner || activeTableState !== tableState) {
+      return null;
+    }
     const preludeEvents: TableEventV2[] = [];
     if (tableState.layout.layout !== currentTableLayout) {
       preludeEvents.push(tableState.setLayout(TableLayout.preset(currentTableLayout), { tSec }));
-    }
-    const step = await scanner.push({ data: frameData, width, height }, tSec);
-    if (activeScanner !== scanner || activeTableState !== tableState) {
-      return null;
     }
     let newTableEvents: readonly TableEventV2[] = preludeEvents;
     let layoutSuggestion: LayoutSuggestion | null = null;

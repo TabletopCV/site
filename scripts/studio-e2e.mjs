@@ -832,31 +832,35 @@ async function run() {
             await new Promise((r) => setTimeout(r, 150));
             const pbpRows = document.querySelectorAll("#playbyplay-list > li").length;
             const pbpCount = Number(document.getElementById("playbyplay-count").textContent || "0");
-            let exportedText = "";
+            const pbpEmptyHidden = document.getElementById("playbyplay-empty").hidden;
+            let exportedPromise = Promise.resolve("");
             const origCreate = URL.createObjectURL.bind(URL);
             URL.createObjectURL = (blob) => {
               if (blob instanceof Blob && typeof blob.text === "function") {
-                blob.text().then((t) => { exportedText = t; }).catch(() => {});
+                exportedPromise = blob.text();
               }
               return origCreate(blob);
             };
             try {
               jsonlBtn.click();
-              await new Promise((r) => setTimeout(r, 120));
             } finally {
               URL.createObjectURL = origCreate;
             }
+            const exportedText = await exportedPromise;
             document.getElementById("btn-timeline-appearances").click();
             return {
               controlsHidden,
               pbpRows,
               pbpCount,
+              pbpEmptyHidden,
               jsonlHidden: jsonlBtn.hidden,
               jsonlDisabled: jsonlBtn.disabled,
               exportedText,
             };
           })()`);
           assert(l2Check.controlsHidden === false, "Timeline play-by-play controls must be visible in live video mode");
+          assert(l2Check.pbpCount === l2Check.pbpRows, `Play-by-play badge count (${l2Check.pbpCount}) must match rendered rows (${l2Check.pbpRows})`);
+          assert(l2Check.pbpEmptyHidden === (l2Check.pbpRows > 0), `playbyplay-empty hidden state must match rendered rows: ${JSON.stringify(l2Check)}`);
           assert(l2Check.jsonlHidden === false && l2Check.jsonlDisabled === false, `Events JSONL export must be enabled in live video mode: ${JSON.stringify(l2Check)}`);
           assert(l2Check.exportedText.trim().length > 0, "Events JSONL export produced empty payload");
           const jsonlLines = l2Check.exportedText.trimEnd().split("\n").map((line) => JSON.parse(line));
@@ -907,6 +911,8 @@ async function run() {
           "empty dropzone and What you get restored",
           5_000,
         );
+        const postClearDecklistRows = await evalJs(`document.querySelectorAll("#decklist-list > li").length`);
+        assert(postClearDecklistRows === 0, `Expected #decklist-list cleared after stopping media, got ${postClearDecklistRows} rows`);
         const postClearCursor = await evalJs(`getComputedStyle(document.getElementById("analyze-media-wrap")).cursor`);
         assert(postClearCursor === "auto", `media wrap cursor after switch must be auto, got ${postClearCursor}`);
         videoVerified = true;

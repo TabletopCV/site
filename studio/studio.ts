@@ -15,6 +15,7 @@ import type { LayoutSuggestion, TableEventV2 } from "@tabletopcv/core/experiment
 import { PACK_LIMITS } from "@tabletopcv/core/internal";
 import {
   adaptiveLoopDelayMs,
+  appendBoundedTableEvents,
   applyCorrectionsToAppearances,
   applyCorrectionsToBoxes,
   applyCsvCatalogToCards,
@@ -1035,6 +1036,16 @@ function handleWorkerFailure(worker: Worker, message: string): void {
   webcamEngineReady = false;
   buildFiles = [];
   activeHostedRequestId = null;
+  activeTableSessionId = null;
+  rawTableEvents = [];
+  activeLayoutSuggestion = null;
+  dismissedLayoutSuggestion = null;
+  lastPlayByPlaySignature = "";
+  playbyplayCountEl.textContent = "0";
+  playbyplayList.replaceChildren();
+  layoutSuggestionBar.hidden = true;
+  syncTimelineModeUi();
+  updateExportButtonState();
   stopLoop();
   hideStageLoading();
   rejectPendingRequests(new Error(message));
@@ -1648,10 +1659,12 @@ localPackInput.addEventListener("change", () => {
       throw new Error(`${bankPath} exceeds ${formatBytes(PACK_LIMITS.bankBytes)} cap.`);
     }
     const spatialFile = byName.get(spatialPath);
-    const loadSpatialBuf =
-      spatialFile && spatialFile.size <= PACK_LIMITS.spatialBytes
-        ? spatialFile.arrayBuffer()
-        : Promise.resolve<ArrayBuffer | undefined>(undefined);
+    if (spatialFile && spatialFile.size > PACK_LIMITS.spatialBytes) {
+      throw new Error(`${spatialPath} exceeds ${formatBytes(PACK_LIMITS.spatialBytes)} cap.`);
+    }
+    const loadSpatialBuf = spatialFile
+      ? spatialFile.arrayBuffer()
+      : Promise.resolve<ArrayBuffer | undefined>(undefined);
 
     const [catBytes, bankBytes, spatialBytes] = await Promise.all([
       catFile.arrayBuffer(),
@@ -2756,6 +2769,9 @@ function resetTimelineUi(): void {
   timelineList.replaceChildren();
   timelineList.hidden = true;
   timelineEmpty.hidden = false;
+  decklistList.replaceChildren();
+  decklistList.hidden = true;
+  decklistEmpty.hidden = false;
   playbyplayList.replaceChildren();
   playbyplayList.hidden = true;
   playbyplayEmpty.hidden = true;
@@ -2774,14 +2790,7 @@ function appendTableEvents(tableSessionId: string, incoming: readonly TableEvent
     lastPlayByPlaySignature = "";
   }
   if (incoming.length === 0) return;
-  for (let i = 0; i < incoming.length; i += 1) {
-    rawTableEvents.push(incoming[i]!);
-  }
-  if (rawTableEvents.length > MAX_STUDIO_TABLE_EVENTS) {
-    const firstLayout = rawTableEvents.find((ev) => ev.kind === "table.layout");
-    const tail = rawTableEvents.slice(-(MAX_STUDIO_TABLE_EVENTS - (firstLayout ? 1 : 0)));
-    rawTableEvents = firstLayout && tail[0] !== firstLayout ? [firstLayout, ...tail] : tail;
-  }
+  rawTableEvents = appendBoundedTableEvents(rawTableEvents, incoming, MAX_STUDIO_TABLE_EVENTS);
   renderPlayByPlay();
   updateExportButtonState();
 }
@@ -2881,6 +2890,7 @@ function renderPlayByPlay(): void {
 }
 
 function applyTableLayoutSelection(nextLayout: StudioTableLayout): void {
+  const prevLayout = selectedTableLayout;
   selectedTableLayout = nextLayout;
   tableLayoutSelect.value = nextLayout;
   if (nextLayout === "unset") {
@@ -2909,7 +2919,15 @@ function applyTableLayoutSelection(nextLayout: StudioTableLayout): void {
         renderLayoutSuggestionBar();
       }
     })
-    .catch(() => undefined);
+    .catch((err) => {
+      if (token !== engineLoadToken || selectedTableLayout !== nextLayout) return;
+      selectedTableLayout = prevLayout;
+      tableLayoutSelect.value = prevLayout;
+      renderLayoutSuggestionBar();
+      const msg = err instanceof Error ? err.message : "Could not update table seat layout.";
+      showError(analyzeError, msg);
+      announce(msg);
+    });
 }
 
 btnTimelineAppearances.addEventListener("click", () => {

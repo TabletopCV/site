@@ -1792,6 +1792,40 @@ function extractNormalizedBoxFromPayload(
 }
 
 /**
+ * Append incoming `TableEventV2` records while keeping the buffer bounded to `maxEvents`.
+ * When evicting older events, preserves the most recent `table.layout` event from the evicted
+ * prefix unless the retained tail already begins with a `table.layout` event.
+ */
+export function appendBoundedTableEvents(
+  existing: readonly TableEventV2[],
+  incoming: readonly TableEventV2[],
+  maxEvents: number,
+): TableEventV2[] {
+  const cap = Math.max(1, Math.floor(maxEvents));
+  const combined = incoming.length === 0 ? [...existing] : [...existing, ...incoming];
+  if (combined.length <= cap) return combined;
+  if (cap === 1) return combined.slice(-1);
+
+  const tentativeTail = combined.slice(-cap);
+  if (tentativeTail[0]?.kind === "table.layout") {
+    return tentativeTail;
+  }
+  const splitIdx = combined.length - (cap - 1);
+  let latestEvictedLayout: TableEventV2 | null = null;
+  for (let i = splitIdx - 1; i >= 0; i -= 1) {
+    if (combined[i]!.kind === "table.layout") {
+      latestEvictedLayout = combined[i]!;
+      break;
+    }
+  }
+  const tail = combined.slice(splitIdx);
+  if (!latestEvictedLayout || tail[0]?.kind === "table.layout") {
+    return combined.slice(-cap);
+  }
+  return [latestEvictedLayout, ...tail];
+}
+
+/**
  * Project raw `TableEventV2` records (with active user corrections) into clean play-by-play rows
  * for Studio's Timeline panel. Keeps Palette #1 state categories (`lock`, `rot`, `hold`, `fixed`).
  */
@@ -1943,9 +1977,17 @@ export function formatPlayByPlayRows(
     }
 
     if (ev.kind === "card.identified") {
-      const fromName = typeof ev.payload.fromName === "string" && ev.payload.fromName.trim()
-        ? ev.payload.fromName.trim()
-        : (typeof ev.payload.fromCardId === "string" ? ev.payload.fromCardId : null);
+      const fromCardId = typeof ev.payload.fromCardId === "string" ? ev.payload.fromCardId : null;
+      const fromCorr = fromCardId ? corrections.get(fromCardId) : undefined;
+      let fromName: string | null = null;
+      if (fromCorr?.kind === "replace") {
+        fromName = fromCorr.targetName;
+      } else if (fromCorr?.kind !== "dismiss") {
+        fromName =
+          typeof ev.payload.fromName === "string" && ev.payload.fromName.trim()
+            ? ev.payload.fromName.trim()
+            : fromCardId;
+      }
       rows.push({
         seq: ev.seq,
         kind: ev.kind,

@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   adaptiveLoopDelayMs,
+  appendBoundedTableEvents,
   applyCorrectionsToAppearances,
   applyCorrectionsToBoxes,
   applyCorrectionsToTableEvents,
@@ -1524,8 +1525,11 @@ describe("studio-helpers", () => {
       expect(fourFile.ok).toBe(true);
       if (fourFile.ok) {
         expect(fourFile.fileCount).toBe(4);
+        // Verify spatial.bin is actually stored as a ZIP local file header + payload (not merely referenced in manifest JSON).
+        const zipBuf = Buffer.from(fourFile.zipBytes);
+        const spatialLocalHdr = Buffer.concat([Buffer.from("spatial.bin"), Buffer.from(spatialBytes)]);
+        expect(zipBuf.includes(spatialLocalHdr)).toBe(true);
         const zipText = new TextDecoder().decode(fourFile.zipBytes);
-        expect(zipText).toContain("spatial.bin");
         expect(zipText).toContain("https://you.github.io/demo-spatial/spatial.bin");
         const manifestStart = zipText.indexOf("{");
         const manifestEnd = zipText.indexOf("\n}\n", manifestStart) + 2;
@@ -1762,6 +1766,71 @@ describe("studio-helpers", () => {
       expect(rows[2]!.subtitle).toContain("Seat A -> Seat B");
       expect(rows[3]).toMatchObject({ badge: "Discard", badgeState: "hold" });
       expect(rows[4]).toMatchObject({ title: "Board reset", badge: "Reset", badgeState: "hold" });
+
+      // Rewrites fromCardId/fromName on card.identified in both JSONL and UI rows.
+      const identEvents: TableEventV2[] = [
+        {
+          schemaVersion: 2,
+          sessionId: "studio-1",
+          epoch: 1,
+          seq: 10,
+          frame: 12,
+          tMs: 4200,
+          kind: "card.identified",
+          payload: {
+            instanceId: "1:1",
+            cardId: "OGN-050",
+            name: "Updated Ace",
+            identity: "Updated Ace",
+            fromCardId: "OGN-001",
+            fromName: "First Card",
+            fromIdentity: "First Card",
+            toCardId: "OGN-050",
+            toName: "Updated Ace",
+            toIdentity: "Updated Ace",
+          },
+        },
+      ];
+      const identAdjusted = applyCorrectionsToTableEvents(identEvents, corrections);
+      expect(identAdjusted[0]!.payload.fromCardId).toBe("CUSTOM");
+      expect(identAdjusted[0]!.payload.fromName).toBe("Custom Promo");
+      expect(identAdjusted[0]!.payload.fromIdentity).toBe("Custom Promo");
+      const identRows = formatPlayByPlayRows(identEvents, corrections);
+      expect(identRows[0]!.subtitle).toBe("Updated from Custom Promo");
+
+      // Bounded event ring preserves the latest evicted table.layout without duplicating or retaining stale initial layouts.
+      const mkEv = (seq: number, kind: TableEventV2["kind"], payload: Record<string, unknown> = {}): TableEventV2 => ({
+        schemaVersion: 2,
+        sessionId: "studio-abc-1",
+        epoch: 1,
+        seq,
+        frame: seq,
+        tMs: seq * 100,
+        kind,
+        payload,
+      });
+      const base = [
+        mkEv(1, "table.layout", { layout: { layout: "unset" } }),
+        mkEv(2, "card.entered", { cardId: "C1", name: "One" }),
+        mkEv(3, "table.layout", { layout: { layout: "2p_lr" } }),
+        mkEv(4, "card.entered", { cardId: "C2", name: "Two" }),
+      ];
+      const capped = appendBoundedTableEvents(
+        base,
+        [mkEv(5, "card.turned", { cardId: "C2", name: "Two" }), mkEv(6, "card.left", { cardId: "C2", name: "Two" })],
+        4,
+      );
+      expect(capped.map((e) => e.seq)).toEqual([3, 4, 5, 6]);
+      expect(capped[0]!.payload).toEqual({ layout: { layout: "2p_lr" } });
+      expect(capped.filter((e) => e.kind === "table.layout")).toHaveLength(1);
+
+      // When the retained tail already starts with a table.layout, no duplicate layout is prepended.
+      const noDup = appendBoundedTableEvents(
+        [mkEv(1, "table.layout", { layout: { layout: "unset" } }), mkEv(2, "table.reset", {})],
+        [mkEv(3, "table.layout", { layout: { layout: "2p_tb" } }), mkEv(4, "card.entered", {}), mkEv(5, "card.left", {})],
+        3,
+      );
+      expect(noDup.map((e) => e.seq)).toEqual([3, 4, 5]);
     });
   });
 });
