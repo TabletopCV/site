@@ -89,6 +89,19 @@ describe("studio-helpers", () => {
       expect(reconcileSelectedBoxIndex(boxes, "CARD-C")).toBeNull();
       expect(reconcileSelectedBoxIndex(boxes, null)).toBeNull();
     });
+
+    it("prefers rawCardId over displayed cardId so replaced cards do not jump to duplicate boxes", () => {
+      const boxes = [
+        { rawCardId: "OGN-099", cardId: "OGN-099" },
+        { rawCardId: "OGN-001", cardId: "OGN-099" },
+      ];
+      expect(reconcileSelectedBoxIndex(boxes, "OGN-099", "OGN-001")).toBe(1);
+      const restored = [
+        { rawCardId: "OGN-099", cardId: "OGN-099" },
+        { rawCardId: "OGN-001", cardId: "OGN-001" },
+      ];
+      expect(reconcileSelectedBoxIndex(restored, "OGN-099", "OGN-001")).toBe(1);
+    });
   });
 
   describe("adaptiveLoopDelayMs", () => {
@@ -284,9 +297,10 @@ describe("studio-helpers", () => {
         { cardId: "OGN-089", name: "Mind Rune" },
         { cardId: "OGN-089", name: "Mind Rune" },
         { cardId: "VEN-068", name: "Jayce, Brilliant Inventor" },
+        { cardId: makeCustomCardId("OGN-001"), name: "My Custom Card" },
         { cardId: null, name: null },
       ]);
-      expect(list).toBe("2x Mind Rune (OGN-089)\n1x Jayce, Brilliant Inventor (VEN-068)");
+      expect(list).toBe("2x Mind Rune (OGN-089)\n1x Jayce, Brilliant Inventor (VEN-068)\n1x My Custom Card (CUSTOM)");
 
       // Cards appearing within the same integer second merge onto one strictly ascending YouTube chapter line.
       const sameSecYt = formatYoutubeTimestamps([
@@ -356,6 +370,15 @@ describe("studio-helpers", () => {
 
       // Multi-token search matches across separated words.
       expect(searchCardCatalog(catalog, "light bolt", 5)).toEqual([{ cardId: "MTG-007", name: "Lightning Bolt" }]);
+
+      // 60 identical printings of "Forest" must not crowd out "Force of Will" appearing later in a large catalog.
+      const manyForests: Array<readonly [string, string]> = [
+        ...Array.from({ length: 60 }, (_, i) => [`MTG-F${String(i).padStart(3, "0")}`, "Forest"] as const),
+        ["MTG-FOW", "Force of Will"],
+      ];
+      const forHits = searchCardCatalog(manyForests, "for", 12);
+      expect(forHits.filter((h) => h.name === "Forest")).toHaveLength(2);
+      expect(forHits.map((h) => h.name)).toContain("Force of Will");
 
       // Small catalogs allow empty-query browsing; large (>50) catalogs return empty until user types.
       expect(searchCardCatalog(catalog, "", 4)).toHaveLength(4);
@@ -430,6 +453,28 @@ describe("studio-helpers", () => {
       });
       expect(fixedBoxes[1]?.cardId).toBeNull();
 
+      // Re-applying an updated correction onto an already-corrected box uses rawCardId, not the previous targetCardId.
+      const editedAgain = new Map<string, CardCorrection>([
+        [
+          "OGN-001",
+          {
+            kind: "replace",
+            originalCardId: "OGN-001",
+            originalName: "Wrong Card",
+            targetCardId: makeCustomCardId("OGN-001"),
+            targetName: "Custom Dragon",
+          },
+        ],
+      ]);
+      const reapplied = applyCorrectionsToBoxes(fixedBoxes, editedAgain);
+      expect(reapplied[0]).toMatchObject({
+        rawCardId: "OGN-001",
+        cardId: makeCustomCardId("OGN-001"),
+        name: "Custom Dragon",
+        metaLine: "Custom · edited",
+        corrected: true,
+      });
+
       const keys = correctedDisplayKeys(rawApps, corrections);
       expect(keys.byCardId.has("OGN-099")).toBe(true);
       expect(keys.rawIdByDisplayedCardId.get("OGN-099")).toBe("OGN-001");
@@ -440,7 +485,29 @@ describe("studio-helpers", () => {
         total: 2,
         label: "1 card fixed · 1 false hit hidden",
       });
-      expect(serializeCorrectionsForExport(corrections)).toHaveLength(2);
+      expect(serializeCorrectionsForExport(corrections)).toEqual([
+        {
+          kind: "replace",
+          originalCardId: "OGN-001",
+          originalName: "Wrong Card",
+          targetCardId: "OGN-099",
+          targetName: "Right Card",
+        },
+        {
+          kind: "dismiss",
+          originalCardId: "OGN-002",
+          originalName: "False Hit",
+        },
+      ]);
+      expect(serializeCorrectionsForExport(editedAgain)).toEqual([
+        {
+          kind: "replace",
+          originalCardId: "OGN-001",
+          originalName: "Wrong Card",
+          targetCardId: "CUSTOM",
+          targetName: "Custom Dragon",
+        },
+      ]);
     });
   });
 

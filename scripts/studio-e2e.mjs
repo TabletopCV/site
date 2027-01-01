@@ -1040,7 +1040,7 @@ async function run() {
       assert(afterCardClick.paused === false, "Clicking a recognized card quad must NOT pause a playing video");
       assert(afterCardClick.selectedName === "Card One", `Expected Card One selected, got ${afterCardClick.selectedName}`);
 
-      // S2a: 1-click card correction persists across live worker frames, supports catalog pick, false-hit dismiss, undo, and reset.
+      // 1-click card correction persists across live worker frames, supports catalog pick, custom names, false-hit dismiss, undo, and reset.
       const beforeFixTimeline = await regEval(`document.getElementById("timeline-list").textContent`);
       assert(beforeFixTimeline.includes("Check"), `Expected low-confidence Check badge before fix, got: ${beforeFixTimeline}`);
       await regEval(`(() => {
@@ -1066,6 +1066,31 @@ async function run() {
       assert(fixPersisted.selectedName === "Corrected Ace", `Card fix did not persist across frames: ${JSON.stringify(fixPersisted)}`);
       assert(fixPersisted.badge === "Fixed" && fixPersisted.revertVisible === true, `Expected Fixed badge and Revert button: ${JSON.stringify(fixPersisted)}`);
 
+      // Custom-named replacement must show "Custom · Fixed" on hover pill (never leaking internal CUSTOM:<id>).
+      await regEval(`(() => {
+        document.getElementById("btn-fix-card").click();
+        const input = document.getElementById("card-fix-input");
+        input.value = "Custom Promo Card";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      })()`);
+      await waitFor(
+        () => regEval(`document.getElementById("selected-card-name").textContent === "Custom Promo Card"`),
+        "custom card replacement applied",
+        5_000,
+      );
+      await regMove(cardPt.x, cardPt.y);
+      await waitFor(
+        () => regEval(`!document.getElementById("analyze-hover-pill").hidden && document.getElementById("hover-pill-name").textContent === "Custom Promo Card"`),
+        "hover pill shows custom replacement",
+        5_000,
+      );
+      const customHoverMeta = await regEval(`document.getElementById("hover-pill-meta").textContent`);
+      assert(
+        customHoverMeta === "Custom · Fixed" && !customHoverMeta.includes("CUSTOM:"),
+        `Expected "Custom · Fixed" on hover pill, got ${JSON.stringify(customHoverMeta)}`,
+      );
+
       // Hide false hit removes the card from detected count and timeline, and Undo restores it.
       await regEval(`(() => {
         document.getElementById("btn-fix-card").click();
@@ -1078,14 +1103,27 @@ async function run() {
       );
       await regEval(`document.getElementById("btn-fix-undo").click()`);
       await waitFor(
-        () => regEval(`Number(document.getElementById("detected-count").textContent) === 1 && document.getElementById("timeline-list").textContent.includes("Corrected Ace")`),
+        () => regEval(`Number(document.getElementById("detected-count").textContent) === 1 && document.getElementById("timeline-list").textContent.includes("Custom Promo Card")`),
         "undo restores previous replacement fix",
+        5_000,
+      );
+      // Reset keeps Undo reachable so an accidental reset can be undone in 1 click.
+      await regEval(`document.getElementById("btn-fix-reset").click()`);
+      await waitFor(
+        () => regEval(`!document.getElementById("card-fix-summary-bar").hidden && !document.getElementById("btn-fix-undo").disabled && document.getElementById("btn-fix-reset").hidden && document.getElementById("timeline-list").textContent.includes("Card One")`),
+        "reset restores original detection while keeping Undo reachable",
+        5_000,
+      );
+      await regEval(`document.getElementById("btn-fix-undo").click()`);
+      await waitFor(
+        () => regEval(`document.getElementById("timeline-list").textContent.includes("Custom Promo Card") && !document.getElementById("btn-fix-reset").hidden`),
+        "undo after reset restores prior fixes",
         5_000,
       );
       await regEval(`document.getElementById("btn-fix-reset").click()`);
       await waitFor(
-        () => regEval(`document.getElementById("card-fix-summary-bar").hidden && document.getElementById("timeline-list").textContent.includes("Card One")`),
-        "reset restores original detection and hides summary bar",
+        () => regEval(`document.getElementById("timeline-list").textContent.includes("Card One")`),
+        "final reset restores original detection",
         5_000,
       );
 

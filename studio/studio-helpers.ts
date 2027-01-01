@@ -74,13 +74,19 @@ export function isInVideoControlsBand(
 }
 
 /**
- * Re-match `selectedBoxIdx` to the current frame's boxes by `selectedCardId` so a shifted
- * array index never highlights the wrong card after a live frame update.
+ * Re-match `selectedBoxIdx` to the current frame's boxes, preferring `selectedRawCardId`
+ * (the unmodified model-detected ID) so edited cards do not jump to another card sharing the
+ * same replacement ID, then falling back to `selectedCardId`.
  */
 export function reconcileSelectedBoxIndex(
-  boxes: readonly { readonly cardId: string | null }[],
+  boxes: readonly { readonly cardId: string | null; readonly rawCardId?: string | null }[],
   selectedCardId: string | null,
+  selectedRawCardId: string | null = null,
 ): number | null {
+  if (selectedRawCardId) {
+    const rawIdx = boxes.findIndex((b) => (b.rawCardId ?? b.cardId) === selectedRawCardId);
+    if (rawIdx >= 0) return rawIdx;
+  }
   if (!selectedCardId) return null;
   const idx = boxes.findIndex((b) => b.cardId === selectedCardId);
   return idx >= 0 ? idx : null;
@@ -426,6 +432,7 @@ export function formatYoutubeTimestamps(
     lines.push("0:00 Match start");
   }
   let lastStamp = "";
+  let lastWasOpening = false;
   for (let i = 0; i < rows.length; i += 1) {
     const row = rows[i]!;
     if (row.kind === "opening") {
@@ -436,14 +443,19 @@ export function formatYoutubeTimestamps(
       const extra = row.appearances.length > 4 ? ` (+${row.appearances.length - 4} more)` : "";
       lines.push(`0:00 On the table at start: ${names}${extra}`);
       lastStamp = "0:00";
+      lastWasOpening = true;
     } else {
-      const stamp = i === 0 && row.tSec < 1 ? "0:00" : formatShortTime(row.tSec);
+      let stamp = i === 0 && row.tSec < 1 ? "0:00" : formatShortTime(row.tSec);
       const label = (row.appearance.name ?? row.appearance.cardId).trim();
-      if (stamp === lastStamp && lines.length > 0) {
+      if (lastWasOpening && stamp === "0:00") {
+        stamp = "0:01";
+      }
+      if (stamp === lastStamp && lines.length > 0 && !lastWasOpening) {
         lines[lines.length - 1] = `${lines[lines.length - 1]}, ${label}`;
       } else {
         lines.push(`${stamp} ${label}`);
         lastStamp = stamp;
+        lastWasOpening = false;
       }
     }
   }
@@ -533,7 +545,27 @@ export function searchCardCatalog(
     [],
     [],
   ];
-  const bucketCap = safeLimit * 4;
+  const bucketSeenIds = [new Set<string>(), new Set<string>(), new Set<string>(), new Set<string>()] as const;
+  const bucketNameCounts = [
+    new Map<string, number>(),
+    new Map<string, number>(),
+    new Map<string, number>(),
+    new Map<string, number>(),
+  ] as const;
+
+  const pushBucket = (bucketIdx: 0 | 1 | 2 | 3, cardId: string, name: string, idMatchesQuery: boolean): void => {
+    const bucket = buckets[bucketIdx];
+    if (bucket.length >= safeLimit) return;
+    const seen = bucketSeenIds[bucketIdx];
+    if (seen.has(cardId)) return;
+    const nameKey = name.trim().toLowerCase();
+    const counts = bucketNameCounts[bucketIdx];
+    const prevCount = counts.get(nameKey) ?? 0;
+    if (!idMatchesQuery && prevCount >= 2) return;
+    seen.add(cardId);
+    counts.set(nameKey, prevCount + 1);
+    bucket.push({ cardId, name });
+  };
 
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i]!;
@@ -541,23 +573,24 @@ export function searchCardCatalog(
     const name = entry[1];
     const idLower = cardId.toLowerCase();
     const nameLower = name.toLowerCase();
+    const idMatchesQuery = idLower.includes(q);
 
     if (idLower === q || nameLower === q) {
-      if (buckets[0].length < bucketCap) buckets[0].push({ cardId, name });
+      pushBucket(0, cardId, name, idMatchesQuery);
       continue;
     }
     if (nameLower.startsWith(q) || idLower.startsWith(q)) {
-      if (buckets[1].length < bucketCap) buckets[1].push({ cardId, name });
+      pushBucket(1, cardId, name, idMatchesQuery);
       continue;
     }
     if (tokens.length === 1) {
       const idx = nameLower.indexOf(q);
       if (idx > 0 && /[\s,:'"/-]/.test(nameLower[idx - 1]!)) {
-        if (buckets[2].length < bucketCap) buckets[2].push({ cardId, name });
+        pushBucket(2, cardId, name, idMatchesQuery);
         continue;
       }
-      if (idx >= 0 || idLower.includes(q)) {
-        if (buckets[3].length < bucketCap) buckets[3].push({ cardId, name });
+      if (idx >= 0 || idMatchesQuery) {
+        pushBucket(3, cardId, name, idMatchesQuery);
       }
     } else {
       let allMatch = true;
@@ -568,8 +601,8 @@ export function searchCardCatalog(
           break;
         }
       }
-      if (allMatch && buckets[3].length < bucketCap) {
-        buckets[3].push({ cardId, name });
+      if (allMatch) {
+        pushBucket(3, cardId, name, idMatchesQuery);
       }
     }
   }
@@ -743,7 +776,7 @@ export function formatCardListText(
     }
   }
   return [...counts.values()]
-    .map((item) => `${item.count}x ${item.name} (${item.cardId})`)
+    .map((item) => `${item.count}x ${item.name} (${displayCardIdLabel(item.cardId, "CUSTOM")})`)
     .join("\n");
 }
 

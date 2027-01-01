@@ -876,6 +876,8 @@
   padding: 11px 14px;
   border-bottom: 1px solid var(--border-subtle);
   flex: none;
+  max-height: 58%;
+  overflow-y: auto;
 }
 
 .studio-sel-empty .studio-empty {
@@ -1016,9 +1018,8 @@
 }
 
 .studio-state-tag[data-state="fixed"] {
-  background: transparent;
-  color: var(--rot);
-  box-shadow: inset 0 0 0 1px var(--rot);
+  background: var(--rot);
+  color: var(--ink);
 }
 
 /* 1-Click Card Correction Bar & Inline Combobox */
@@ -1070,7 +1071,7 @@
   border-radius: 6px;
   background: transparent;
   color: var(--fg-2);
-  font-family: var(--sans);
+  font-family: var(--body);
   font-size: 0.75rem;
   font-weight: 500;
   min-height: 26px;
@@ -1135,7 +1136,7 @@
   list-style: none;
   margin: 0;
   padding: 4px 0;
-  max-height: 184px;
+  max-height: min(168px, 26vh);
   overflow-y: auto;
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
@@ -1192,7 +1193,7 @@
   border-radius: 6px;
   background: transparent;
   color: var(--error-fg);
-  font-family: var(--sans);
+  font-family: var(--body);
   font-size: 0.75rem;
   font-weight: 500;
   min-height: 28px;

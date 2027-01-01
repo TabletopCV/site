@@ -1946,9 +1946,23 @@ function pushCorrectionUndoSnapshot(): void {
 
 function updateCardFixSummaryBar(): void {
   const summary = summarizeCorrections(cardCorrections);
-  cardFixSummaryBar.hidden = summary.total === 0;
-  cardFixSummaryText.textContent = summary.label;
-  btnFixUndo.disabled = cardCorrectionUndoStack.length === 0;
+  const hasUndo = cardCorrectionUndoStack.length > 0;
+  cardFixSummaryBar.hidden = summary.total === 0 && !hasUndo;
+  cardFixSummaryText.textContent = summary.total > 0 ? summary.label : hasUndo ? "All fixes cleared" : "";
+  btnFixUndo.disabled = !hasUndo;
+  btnFixReset.hidden = summary.total === 0;
+}
+
+function focusStableResultsControl(): void {
+  if (!btnFixCard.hidden && !selectedCardBody.hidden) {
+    btnFixCard.focus();
+    return;
+  }
+  const activeTab = [tabTimeline, tabDecklist, tabOnscreen].find(
+    (tab) => !tab.hidden && tab.getAttribute("aria-selected") === "true",
+  );
+  const fallback = activeTab ?? [tabTimeline, tabDecklist, tabOnscreen].find((tab) => !tab.hidden);
+  fallback?.focus();
 }
 
 function resetCardCorrections(): void {
@@ -2123,10 +2137,9 @@ function reapplyCardCorrections(opts?: {
     selectedCardId = null;
     selectedRawCardId = null;
   } else if (opts?.focusRawCardId) {
-    const matchIdx = lastStageBoxes.findIndex((b) => (b.rawCardId ?? b.cardId) === opts.focusRawCardId);
-    selectedBoxIdx = matchIdx >= 0 ? matchIdx : reconcileSelectedBoxIndex(lastStageBoxes, opts.focusCardId ?? null);
+    selectedBoxIdx = reconcileSelectedBoxIndex(lastStageBoxes, opts.focusCardId ?? null, opts.focusRawCardId);
   } else {
-    selectedBoxIdx = reconcileSelectedBoxIndex(lastStageBoxes, selectedCardId);
+    selectedBoxIdx = reconcileSelectedBoxIndex(lastStageBoxes, selectedCardId, selectedRawCardId);
   }
 
   if (lastStageFrameSize) {
@@ -2167,7 +2180,7 @@ function reapplyCardCorrections(opts?: {
         name: firstApp.name ?? firstApp.cardId,
         cardId: firstApp.cardId,
         rawCardId: rawIdByDisplayedCardId.get(firstApp.cardId) ?? firstApp.cardId,
-        metaLine: `${firstApp.cardId} · ${formatShortTime(firstApp.tFirstSec)}`,
+        metaLine: `${displayCardIdLabel(firstApp.cardId)} · ${formatShortTime(firstApp.tFirstSec)}`,
         state: lastStateByCardId.get(firstApp.cardId)?.state ?? "lock",
       });
     } else {
@@ -2177,7 +2190,26 @@ function reapplyCardCorrections(opts?: {
   }
 
   const targetRawId = opts?.focusRawCardId ?? selectedRawCardId;
-  if (!targetRawId) return;
+  if (!targetRawId) {
+    const firstIdx = lastStageBoxes.findIndex((b) => b.cardId !== null);
+    if (firstIdx >= 0) {
+      selectedBoxIdx = firstIdx;
+      const firstBox = lastStageBoxes[firstIdx]!;
+      showSelectedCardInfo({
+        name: firstBox.name ?? firstBox.cardId!,
+        cardId: firstBox.cardId,
+        rawCardId: firstBox.rawCardId ?? firstBox.cardId,
+        metaLine: firstBox.metaLine,
+        state: firstBox.state,
+        sampleThumb: firstBox.sampleThumb,
+        landscape: firstBox.landscape,
+        corrected: firstBox.corrected,
+      });
+      if (lastStageFrameSize) drawStageBoxes(lastStageBoxes, lastStageFrameSize.width, lastStageFrameSize.height);
+      renderDetectedStageList(lastStageBoxes);
+    }
+    return;
+  }
   const corr = cardCorrections.get(targetRawId);
   if (corr?.kind === "dismiss") {
     resetSelectedCard();
@@ -2265,6 +2297,7 @@ cardFixInput.addEventListener("input", () => {
 });
 
 cardFixInput.addEventListener("keydown", (event) => {
+  if (event.isComposing) return;
   if (event.key === "Escape") {
     event.preventDefault();
     closeCardFixEditor({ restoreFocus: true });
@@ -2308,6 +2341,7 @@ btnDismissCard.addEventListener("click", () => {
   });
   closeCardFixEditor({ restoreFocus: false });
   reapplyCardCorrections({ dismissed: true });
+  focusStableResultsControl();
   announce(`Hidden false hit ${origName} from results and exports.`);
 });
 
@@ -2325,18 +2359,28 @@ btnRevertCard.addEventListener("click", () => {
 btnFixUndo.addEventListener("click", () => {
   const prev = cardCorrectionUndoStack.pop();
   if (!prev) return;
+  const keepRawId = selectedRawCardId;
   cardCorrections = prev;
   closeCardFixEditor({ restoreFocus: false });
-  reapplyCardCorrections();
+  reapplyCardCorrections({ focusRawCardId: keepRawId });
+  if (cardFixSummaryBar.hidden || btnFixUndo.disabled) {
+    focusStableResultsControl();
+  }
   announce("Undid last card fix.");
 });
 
 btnFixReset.addEventListener("click", () => {
   if (cardCorrections.size === 0) return;
+  const keepRawId = selectedRawCardId;
   pushCorrectionUndoSnapshot();
   cardCorrections.clear();
   closeCardFixEditor({ restoreFocus: false });
-  reapplyCardCorrections();
+  reapplyCardCorrections({ focusRawCardId: keepRawId });
+  if (!cardFixSummaryBar.hidden && !btnFixUndo.disabled) {
+    btnFixUndo.focus();
+  } else {
+    focusStableResultsControl();
+  }
   announce("Reset all card fixes.");
 });
 
@@ -2352,10 +2396,10 @@ function positionHoverPill(clientX: number, clientY: number, rect: DOMRect): voi
 }
 
 function updateHoverPillForBox(hit: StageBox, clientX: number, clientY: number, rect: DOMRect): void {
-  hoverPill.dataset.state = hit.state;
+  hoverPill.dataset.state = hit.corrected ? "rot" : hit.state;
   hoverPillName.textContent = hit.name ?? hit.cardId ?? "Unrecognized card";
   hoverPillMeta.textContent = hit.cardId
-    ? `${hit.cardId} · ${canonicalStateLabel(hit.state)}`
+    ? `${displayCardIdLabel(hit.cardId)} · ${hit.corrected ? "Fixed" : canonicalStateLabel(hit.state)}`
     : hit.metaLine;
   const art = resolveCardArt(hit.cardId, { thumb: hit.sampleThumb, landscape: hit.landscape });
   applyLandscapeAwareImage(hoverPillArt, hoverPillArtWrap, art, hit.name ?? hit.cardId ?? "", (visible) => {
@@ -2485,7 +2529,7 @@ function seekToAppearance(app: CardAppearance, rawCardId?: string): void {
     } catch {
       // Video metadata not loaded yet.
     }
-    syncRecordedFrameAtTime(app.tFirstSec, app.cardId);
+    syncRecordedFrameAtTime(app.tFirstSec, app.cardId, effectiveRawId);
     syncTransportUi();
     announce(`Jumped to ${app.name ?? app.cardId} at ${formatShortTime(app.tFirstSec)}.`);
     return;
@@ -2997,7 +3041,7 @@ async function runVideoLoopTick(expectedGen: number): Promise<void> {
   scheduleNextFrame(adaptiveLoopDelayMs(elapsedMs), expectedGen);
 }
 
-function syncRecordedFrameAtTime(tSec: number, preferCardId?: string): void {
+function syncRecordedFrameAtTime(tSec: number, preferCardId?: string, preferRawCardId?: string): void {
   if (mediaMode !== "recorded-clip" || !activeRecordedReplay) return;
   const frame = findReplayFrameAtTime(activeRecordedReplay.frames, tSec);
   if (!frame) return;
@@ -3020,7 +3064,10 @@ function syncRecordedFrameAtTime(tSec: number, preferCardId?: string): void {
   if (preferCardId) {
     selectedCardId = preferCardId;
   }
-  selectedBoxIdx = reconcileSelectedBoxIndex(lastStageBoxes, selectedCardId);
+  if (preferRawCardId) {
+    selectedRawCardId = preferRawCardId;
+  }
+  selectedBoxIdx = reconcileSelectedBoxIndex(lastStageBoxes, selectedCardId, selectedRawCardId);
   if (selectedBoxIdx !== null && cardFixEditor.hidden) {
     const sel = lastStageBoxes[selectedBoxIdx]!;
     showSelectedCardInfo({
@@ -3658,7 +3705,7 @@ async function analyzeVideoStep(
       lastRawStageBoxes = reply.stageBoxes;
       applyStageBoxesFromSource(materializeStageBoxes(reply.stageBoxes, reply.frameWidth));
       lastStageFrameSize = { width: reply.frameWidth, height: reply.frameHeight };
-      selectedBoxIdx = reconcileSelectedBoxIndex(lastStageBoxes, selectedCardId);
+      selectedBoxIdx = reconcileSelectedBoxIndex(lastStageBoxes, selectedCardId, selectedRawCardId);
       syncHoverAtLastPointer({ skipDraw: true });
       drawStageBoxes(lastStageBoxes, reply.frameWidth, reply.frameHeight);
       for (const item of lastStageBoxes) {
