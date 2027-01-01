@@ -1015,6 +1015,202 @@
   box-shadow: inset 0 0 0 1px var(--error-fg);
 }
 
+.studio-state-tag[data-state="fixed"] {
+  background: transparent;
+  color: var(--rot);
+  box-shadow: inset 0 0 0 1px var(--rot);
+}
+
+/* 1-Click Card Correction Bar & Inline Combobox */
+.studio-fix-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--studio-row-hover);
+  font-size: 0.78125rem;
+}
+
+.studio-fix-bar-text {
+  font-family: var(--mono);
+  font-size: 0.71875rem;
+  color: var(--fg-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-fix-bar-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.studio-sel-actions {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.studio-sel-fix-btns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.studio-fix-trigger {
+  appearance: none;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-2);
+  font-family: var(--sans);
+  font-size: 0.75rem;
+  font-weight: 500;
+  min-height: 26px;
+  padding: 2px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 120ms var(--ease-out), color 120ms var(--ease-out), background-color 120ms var(--ease-out);
+}
+
+.studio-fix-trigger:hover,
+.studio-fix-trigger[aria-expanded="true"] {
+  border-color: var(--lock);
+  color: var(--fg);
+  background: var(--studio-row-hover);
+}
+
+.studio-fix-trigger:focus-visible {
+  outline: 2px solid var(--focus-color);
+  outline-offset: 2px;
+}
+
+.studio-fix-revert {
+  font-size: 0.75rem;
+}
+
+.studio-fix-editor {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.studio-fix-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.studio-fix-label {
+  font-size: 0.78125rem;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.studio-fix-input {
+  min-height: 34px;
+  padding: 6px 10px;
+  font-size: 0.8125rem;
+}
+
+.studio-fix-hint {
+  margin: 0;
+  font-size: 0.71875rem;
+  line-height: 1.4;
+  color: var(--fg-3);
+}
+
+.studio-fix-results {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0;
+  max-height: 184px;
+  overflow-y: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-page);
+}
+
+.studio-fix-option {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  min-height: 32px;
+  font-size: 0.8125rem;
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.studio-fix-option:hover,
+.studio-fix-option[aria-selected="true"] {
+  background: var(--studio-row-hover);
+}
+
+.studio-fix-option-name {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-fix-option-id {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 0.6875rem;
+  color: var(--fg-3);
+}
+
+.studio-fix-empty {
+  padding: 8px 10px;
+  font-size: 0.78125rem;
+  color: var(--fg-3);
+}
+
+.studio-fix-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.studio-fix-dismiss {
+  appearance: none;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--error-fg);
+  font-family: var(--sans);
+  font-size: 0.75rem;
+  font-weight: 500;
+  min-height: 28px;
+  padding: 3px 9px;
+  cursor: pointer;
+  transition: border-color 120ms var(--ease-out), background-color 120ms var(--ease-out);
+}
+
+.studio-fix-dismiss:hover {
+  border-color: var(--error-fg);
+  background: var(--studio-row-hover);
+}
+
+.studio-fix-dismiss:focus-visible {
+  outline: 2px solid var(--focus-color);
+  outline-offset: 2px;
+}
+
 /* Scrollable Hairline Row Lists (Zero Boxes-Inside-Boxes) */
 .studio-rpanel {
   flex: 1 1 auto;

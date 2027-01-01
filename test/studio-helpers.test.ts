@@ -8,14 +8,19 @@ import { describe, expect, it } from "vitest";
 
 import {
   adaptiveLoopDelayMs,
+  applyCorrectionsToAppearances,
+  applyCorrectionsToBoxes,
   applyCsvCatalogToCards,
   applyJsonCatalogToCards,
   buildHostedPackShareUrl,
   buildHostedPackZipFromLocal,
+  type CardCorrection,
+  correctedDisplayKeys,
   createCappedAbortableFetch,
   csvCell,
   cursorForStageHit,
   deriveCardFromFilename,
+  displayCardIdLabel,
   findReplayFrameAtTime,
   formatBytes,
   formatCardListText,
@@ -25,7 +30,9 @@ import {
   groupDecklistEntries,
   groupTimelineEntries,
   hitTestStageBoxes,
+  isCustomCardId,
   isInVideoControlsBand,
+  makeCustomCardId,
   MIN_LOOP_DELAY_MS,
   normalizeHostedPackBaseUrl,
   parseCsvRows,
@@ -35,9 +42,13 @@ import {
   reconcileSelectedBoxIndex,
   safeHttpsUrl,
   safeMediaUrl,
+  sanitizeCustomCardName,
+  searchCardCatalog,
+  serializeCorrectionsForExport,
   SharedInFlight,
   slugifyPackId,
   stripQtyPrefix,
+  summarizeCorrections,
   VIDEO_CONTROLS_BAND_PX,
 } from "../studio/studio-helpers.js";
 
@@ -276,6 +287,160 @@ describe("studio-helpers", () => {
         { cardId: null, name: null },
       ]);
       expect(list).toBe("2x Mind Rune (OGN-089)\n1x Jayce, Brilliant Inventor (VEN-068)");
+
+      // Cards appearing within the same integer second merge onto one strictly ascending YouTube chapter line.
+      const sameSecYt = formatYoutubeTimestamps([
+        mkApp("A-1", "Alpha", 4.1, 2, 0.9),
+        mkApp("B-2", "Beta", 4.8, 2, 0.9),
+        mkApp("C-3", "Gamma", 9.2, 2, 0.9),
+      ]);
+      expect(sameSecYt).toBe("0:00 Match start\n0:04 Alpha, Beta\n0:09 Gamma");
+    });
+  });
+
+  describe("1-click card correction, catalog search, and export propagation", () => {
+    const mkApp = (cardId: string, name: string, tFirstSec: number, sightings = 3, bestScore = 0.85) => ({
+      cardId,
+      name,
+      tFirstSec,
+      tLastSec: tFirstSec + 1,
+      sightings,
+      bestScore,
+      box: { x: 0.1, y: 0.1, width: 0.2, height: 0.3 },
+      boxes: [{ tSec: tFirstSec, score: bestScore, box: { x: 0.1, y: 0.1, width: 0.2, height: 0.3 } }],
+      active: false,
+    });
+
+    it("sanitizes custom names and formats custom card ID labels safely", () => {
+      expect(sanitizeCustomCardName("  Fire\u202e\x00   Dragon  ")).toBe("Fire Dragon");
+      expect(sanitizeCustomCardName("   \t\n  ")).toBe("");
+      expect(sanitizeCustomCardName("A".repeat(120))).toHaveLength(80);
+
+      const c1 = makeCustomCardId("OGN-001");
+      const c2 = makeCustomCardId("OGN-002");
+      expect(c1).not.toBe(c2);
+      expect(isCustomCardId(c1)).toBe(true);
+      expect(isCustomCardId("OGN-001")).toBe(false);
+      expect(displayCardIdLabel(c1)).toBe("Custom");
+      expect(displayCardIdLabel(c1, "CUSTOM")).toBe("CUSTOM");
+      expect(displayCardIdLabel("OGN-001")).toBe("OGN-001");
+    });
+
+    it("ranks catalog matches by exact, prefix, word boundary, and multi-token while capping duplicate printings", () => {
+      const catalog: Array<readonly [string, string]> = [
+        ["MTG-001", "Sol Ring"],
+        ["MTG-002", "Sol Ring"],
+        ["MTG-003", "Sol Ring"],
+        ["MTG-004", "Sol Ring"],
+        ["MTG-005", "Solar Blaze"],
+        ["MTG-006", "Dark Solitude"],
+        ["MTG-007", "Lightning Bolt"],
+        ["MTG-008", "Rift Bolt"],
+        ["MTG-009", "Bolt Bend"],
+      ];
+
+      // Name search caps identical Sol Ring printings at 2 so other matches stay visible.
+      const solHits = searchCardCatalog(catalog, "sol", 6);
+      expect(solHits.filter((h) => h.name === "Sol Ring")).toHaveLength(2);
+      expect(solHits.map((h) => h.name)).toContain("Solar Blaze");
+      expect(solHits.map((h) => h.name)).toContain("Dark Solitude");
+
+      // Exact ID search returns the exact printing first.
+      const idHits = searchCardCatalog(catalog, "MTG-004", 5);
+      expect(idHits[0]).toEqual({ cardId: "MTG-004", name: "Sol Ring" });
+
+      // Word-boundary match ranks "Bolt Bend" (prefix) and "Lightning Bolt" / "Rift Bolt" (word boundary).
+      const boltHits = searchCardCatalog(catalog, "bolt", 5);
+      expect(boltHits[0]?.name).toBe("Bolt Bend");
+      expect(boltHits.map((h) => h.name)).toContain("Lightning Bolt");
+
+      // Multi-token search matches across separated words.
+      expect(searchCardCatalog(catalog, "light bolt", 5)).toEqual([{ cardId: "MTG-007", name: "Lightning Bolt" }]);
+
+      // Small catalogs allow empty-query browsing; large (>50) catalogs return empty until user types.
+      expect(searchCardCatalog(catalog, "", 4)).toHaveLength(4);
+      const bigCatalog: Array<readonly [string, string]> = Array.from({ length: 5000 }, (_, i) => [
+        `SET-${String(i).padStart(4, "0")}`,
+        `Card Number ${i}`,
+      ]);
+      expect(searchCardCatalog(bigCatalog, "", 10)).toEqual([]);
+      expect(searchCardCatalog(bigCatalog, "SET-4999", 5)).toEqual([
+        { cardId: "SET-4999", name: "Card Number 4999" },
+      ]);
+    });
+
+    it("applies replacements and false-hit dismissals cleanly to appearances, boxes, decklists, and exports", () => {
+      const rawApps = [
+        mkApp("OGN-001", "Wrong Card", 2.0, 5, 0.58),
+        mkApp("OGN-002", "False Hit", 5.0, 2, 0.51),
+        mkApp("OGN-099", "Right Card", 8.0, 4, 0.92),
+      ];
+      const corrections = new Map<string, CardCorrection>([
+        [
+          "OGN-001",
+          {
+            kind: "replace",
+            originalCardId: "OGN-001",
+            originalName: "Wrong Card",
+            targetCardId: "OGN-099",
+            targetName: "Right Card",
+          },
+        ],
+        [
+          "OGN-002",
+          {
+            kind: "dismiss",
+            originalCardId: "OGN-002",
+            originalName: "False Hit",
+          },
+        ],
+      ]);
+
+      const fixedApps = applyCorrectionsToAppearances(rawApps, corrections);
+      expect(fixedApps).toHaveLength(2);
+      expect(fixedApps.map((a) => a.cardId)).toEqual(["OGN-099", "OGN-099"]);
+
+      // Decklist merges the corrected OGN-001 and existing OGN-099 into one entry with combined sightings.
+      const deck = groupDecklistEntries(fixedApps);
+      expect(deck).toHaveLength(1);
+      expect(deck[0]?.name).toBe("Right Card");
+      expect(deck[0]?.sightings).toBe(9);
+      expect(deck[0]?.firstSec).toBe(2.0);
+
+      // YouTube timestamps reflect only the corrected card at 0:02 and omit the dismissed false hit.
+      expect(formatYoutubeTimestamps(fixedApps)).toBe("0:00 Match start\n0:02 Right Card");
+
+      // Stage boxes clear old sampleThumb, mark corrected=true, preserve rawCardId, and drop dismissed boxes.
+      const fixedBoxes = applyCorrectionsToBoxes(
+        [
+          { cardId: "OGN-001", name: "Wrong Card", metaLine: "OGN-001", sampleThumb: "/media/wrong.webp" },
+          { cardId: "OGN-002", name: "False Hit", metaLine: "OGN-002", sampleThumb: "/media/false.webp" },
+          { cardId: null, name: "Hand", metaLine: "90% detect", sampleThumb: null },
+        ],
+        corrections,
+      );
+      expect(fixedBoxes).toHaveLength(2);
+      expect(fixedBoxes[0]).toMatchObject({
+        rawCardId: "OGN-001",
+        cardId: "OGN-099",
+        name: "Right Card",
+        metaLine: "OGN-099 · edited",
+        sampleThumb: null,
+        corrected: true,
+      });
+      expect(fixedBoxes[1]?.cardId).toBeNull();
+
+      const keys = correctedDisplayKeys(rawApps, corrections);
+      expect(keys.byCardId.has("OGN-099")).toBe(true);
+      expect(keys.rawIdByDisplayedCardId.get("OGN-099")).toBe("OGN-001");
+
+      expect(summarizeCorrections(corrections)).toEqual({
+        replaced: 1,
+        dismissed: 1,
+        total: 2,
+        label: "1 card fixed · 1 false hit hidden",
+      });
+      expect(serializeCorrectionsForExport(corrections)).toHaveLength(2);
     });
   });
 
