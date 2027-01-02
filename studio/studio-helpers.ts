@@ -1187,7 +1187,7 @@ export function normalizeHostedPackBaseUrl(rawUrl: string): NormalizedHostedPack
   if (!raw) {
     return {
       ok: false,
-      error: "Enter the public HTTPS folder URL where you will upload the 3 files (for example, https://you.github.io/my-game-pack/).",
+      error: "Enter the public HTTPS folder URL where you will upload the pack files (for example, https://you.github.io/my-game-pack/).",
     };
   }
   if (/[\s\x00-\x1f\x7f<>\\]/.test(raw)) {

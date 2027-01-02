@@ -390,7 +390,7 @@
               <dl class="studio-wyg-list">
                 <div>
                   <dt>Timeline</dt>
-                  <dd>When each card first appears. Click one to jump the video there.</dd>
+                  <dd>When each card appears, moves, taps, or leaves the table. Click any timestamp to jump there, or fix a misread card in one click.</dd>
                 </div>
                 <div>
                   <dt>Decklist</dt>
@@ -518,7 +518,7 @@
                   <summary class="studio-host-summary">Share online (GitHub Pages or Hugging Face)</summary>
                   <div class="studio-host-body">
                     <label class="studio-host-label" for="pack-host-url">Hosting folder URL</label>
-                    <p class="studio-host-hint" id="pack-host-hint">Paste the public HTTPS folder URL where you will upload the 3 files (for example, https://you.github.io/my-game-pack/).</p>
+                    <p class="studio-host-hint" id="pack-host-hint">Paste the public HTTPS folder URL where you will upload the pack files (for example, https://you.github.io/my-game-pack/).</p>
                     <input id="pack-host-url" class="studio-input studio-host-input" type="url" placeholder="https://you.github.io/my-game-pack/" autocomplete="off" spellcheck="false" aria-describedby="pack-host-hint" aria-invalid="false">
                     <label class="studio-host-label" for="pack-host-art-template">Card art URL template (optional)</label>
                     <p class="studio-host-hint" id="pack-host-art-hint">Public HTTPS image URL with <code>{cardId}</code> or <code>{ext.key}</code> (for example, https://cdn.example.com/cards/{cardId}.webp) so viewers see full card artwork on hover.</p>
@@ -580,7 +580,7 @@
                         <p class="studio-host-hint" id="pack-host-cmd-hint" hidden></p>
                       </div>
                       <ol class="studio-host-steps">
-                        <li id="pack-host-step-upload">Unzip the download and upload <code>tabletopcv-pack.json</code>, <code>catalog.json</code>, and <code>bank.bin</code> together into that public HTTPS folder (GitHub Pages or Hugging Face Datasets).</li>
+                        <li id="pack-host-step-upload">Unzip the download and upload all files from the folder (<code>tabletopcv-pack.json</code>, <code>catalog.json</code>, <code>bank.bin</code>, and <code>spatial.bin</code> if included) into that public HTTPS folder (GitHub Pages or Hugging Face Datasets).</li>
                         <li>Once uploaded, load this URL in Chrome Pack Manager and test a known card.</li>
                         <li>Share the <code>https://tabletop.cv/packs/?install=...</code> viewer install link above so viewers can add it in one click (or grab the Chrome extension first).</li>
                       </ol>
