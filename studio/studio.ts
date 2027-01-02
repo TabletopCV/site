@@ -24,6 +24,7 @@ import {
   type CardCatalogChoice,
   type CardCorrection,
   collectPackExternalIdKeys,
+  computeRecordedPlayByPlay,
   correctedDisplayKeys,
   csvCell,
   cursorForStageHit,
@@ -893,13 +894,21 @@ function isLiveMovingMode(): boolean {
   return mediaMode === "video" || mediaMode === "webcam";
 }
 
+function isMovingMediaMode(): boolean {
+  return mediaMode === "recorded-clip" || mediaMode === "video" || mediaMode === "webcam";
+}
+
+function syncImportFixesVisibility(): void {
+  btnImportFixes.hidden = mediaMode === "recorded-clip" && cardCorrections.size === 0;
+}
+
 function syncTimelineModeUi(): void {
-  const liveMoving = isLiveMovingMode();
-  timelineControls.hidden = !liveMoving;
-  if (!liveMoving && timelineViewMode !== "appearances") {
+  const moving = isMovingMediaMode();
+  timelineControls.hidden = !moving;
+  if (!moving && timelineViewMode !== "appearances") {
     timelineViewMode = "appearances";
   }
-  const showPlayByPlay = liveMoving && timelineViewMode === "playbyplay";
+  const showPlayByPlay = moving && timelineViewMode === "playbyplay";
   btnTimelineAppearances.setAttribute("aria-pressed", String(!showPlayByPlay));
   btnTimelinePlaybyplay.setAttribute("aria-pressed", String(showPlayByPlay));
 
@@ -921,14 +930,14 @@ function syncTimelineModeUi(): void {
 }
 
 function setTimelineViewMode(mode: TimelineViewMode): void {
-  timelineViewMode = isLiveMovingMode() ? mode : "appearances";
+  timelineViewMode = isMovingMediaMode() ? mode : "appearances";
   syncTimelineModeUi();
 }
 
 function renderLayoutSuggestionBar(): void {
-  const liveMoving = isLiveMovingMode();
+  const moving = isMovingMediaMode();
   if (
-    !liveMoving ||
+    !moving ||
     selectedTableLayout !== "unset" ||
     !activeLayoutSuggestion ||
     dismissedLayoutSuggestion === activeLayoutSuggestion.layout
@@ -955,7 +964,8 @@ function syncResultChromeForMedia(): void {
   }
 
   btnCopyPrimaryLabel.textContent = photo ? "Copy card list" : "Copy YouTube timestamps";
-  btnExportJsonl.hidden = !isLiveMovingMode();
+  btnExportJsonl.hidden = !isMovingMediaMode();
+  syncImportFixesVisibility();
   syncTimelineModeUi();
   updateExportButtonState();
 }
@@ -2340,9 +2350,7 @@ function reapplyCardCorrections(opts?: {
   if (rawTableEvents.length > 0) {
     renderPlayByPlay();
   }
-  if (lastRawAppearances.length === 0 && rawTableEvents.length === 0) {
-    updateExportButtonState();
-  }
+  updateExportButtonState();
 
   // Refresh selected card strip cleanly.
   if (opts?.dismissed) {
@@ -2624,7 +2632,8 @@ function updateExportButtonState(): void {
   btnCopyPrimary.disabled = !hasItems;
   btnExportCsv.disabled = !hasItems;
   btnExportJson.disabled = !hasItems;
-  btnExportJsonl.disabled = !isLiveMovingMode() || rawTableEvents.length === 0;
+  btnExportJsonl.disabled = !isMovingMediaMode() || rawTableEvents.length === 0;
+  syncImportFixesVisibility();
 }
 
 function renderDetectedStageList(boxes: readonly StageBox[]): void {
@@ -2810,6 +2819,19 @@ function seekToPlayByPlayRow(row: PlayByPlayRow): void {
     });
   }
 
+  if (mediaMode === "recorded-clip" && activeRecordedReplay) {
+    seekHighlight = null;
+    try {
+      analyzeVideo.currentTime = Math.max(0, row.tSec);
+    } catch {
+      // Video metadata not loaded yet.
+    }
+    syncRecordedFrameAtTime(row.tSec, row.cardId ?? undefined, row.rawCardId ?? row.cardId ?? undefined);
+    syncTransportUi();
+    announce(`Jumped to ${row.title} at ${formatShortTime(row.tSec)}.`);
+    return;
+  }
+
   if (mediaMode === "video") {
     lastRawStageBoxes = [];
     lastSourceStageBoxes = [];
@@ -2841,11 +2863,11 @@ function renderPlayByPlay(): void {
     .sort()
     .join(",");
   const lastSeq = rawTableEvents.length > 0 ? rawTableEvents[rawTableEvents.length - 1]!.seq : 0;
-  const sig = `${activeTableSessionId ?? ""}#${rawTableEvents.length}#${lastSeq}#${corrSig}`;
+  const sig = `${activeTableSessionId ?? ""}#${selectedTableLayout}#${rawTableEvents.length}#${lastSeq}#${corrSig}`;
   if (sig === lastPlayByPlaySignature) return;
   lastPlayByPlaySignature = sig;
 
-  const rows = formatPlayByPlayRows(rawTableEvents, cardCorrections);
+  const rows = formatPlayByPlayRows(rawTableEvents, cardCorrections, selectedTableLayout);
   playbyplayCountEl.textContent = String(rows.length);
   playbyplayList.replaceChildren();
 
@@ -2901,7 +2923,20 @@ function applyTableLayoutSelection(nextLayout: StudioTableLayout): void {
   renderLayoutSuggestionBar();
   announce(`Table seat layout set to ${STUDIO_TABLE_LAYOUT_LABELS[nextLayout]}.`);
 
-  if (!studioWorker) return;
+  if (mediaMode === "recorded-clip" && activeRecordedReplay) {
+    const computed = computeRecordedPlayByPlay(activeRecordedReplay, nextLayout);
+    activeTableSessionId = computed.sessionId;
+    rawTableEvents = appendBoundedTableEvents([], computed.events, MAX_STUDIO_TABLE_EVENTS);
+    activeLayoutSuggestion = nextLayout === "unset" ? computed.layoutSuggestion : null;
+    lastPlayByPlaySignature = "";
+    renderPlayByPlay();
+    updateExportButtonState();
+    return;
+  }
+
+  renderPlayByPlay();
+
+  if (!isLiveMovingMode() || !studioWorker) return;
   const token = engineLoadToken;
   void sendWorkerRequest<WorkerToMainMessage>({
     type: "setTableLayout",
@@ -2924,6 +2959,7 @@ function applyTableLayoutSelection(nextLayout: StudioTableLayout): void {
       selectedTableLayout = prevLayout;
       tableLayoutSelect.value = prevLayout;
       renderLayoutSuggestionBar();
+      renderPlayByPlay();
       const msg = err instanceof Error ? err.message : "Could not update table seat layout.";
       showError(analyzeError, msg);
       announce(msg);
@@ -3026,7 +3062,8 @@ function renderTimeline(rawAppearances: readonly CardAppearance[]): void {
         const tag = document.createElement("span");
         tag.className = "studio-state-tag";
         tag.dataset.state = "check";
-        tag.textContent = "Check";
+        tag.textContent = "Verify";
+        tag.title = "Low confidence match. Click to confirm or fix.";
         btn.append(tag);
       }
     }
@@ -3070,7 +3107,8 @@ function renderTimeline(rawAppearances: readonly CardAppearance[]): void {
       const tag = document.createElement("span");
       tag.className = "studio-state-tag";
       tag.dataset.state = "check";
-      tag.textContent = "Check";
+      tag.textContent = "Verify";
+      tag.title = "Low confidence match. Click to confirm or fix.";
       btn.append(tag);
     }
 
@@ -3690,6 +3728,13 @@ async function openRecordedSampleClip(key: RemoteGameKey): Promise<"opened" | "s
   btnAnalyzeClear.hidden = true;
 
   renderTimeline(replay.appearances);
+  const recordedPbp = computeRecordedPlayByPlay(replay, selectedTableLayout);
+  activeTableSessionId = recordedPbp.sessionId;
+  rawTableEvents = appendBoundedTableEvents([], recordedPbp.events, MAX_STUDIO_TABLE_EVENTS);
+  activeLayoutSuggestion = selectedTableLayout === "unset" ? recordedPbp.layoutSuggestion : null;
+  lastPlayByPlaySignature = "";
+  renderPlayByPlay();
+  updateExportButtonState();
   syncRecordedFrameAtTime(0);
 
   analyzeVideo.onerror = () => {
@@ -4572,7 +4617,7 @@ btnExportJson.addEventListener("click", () => {
 });
 
 btnExportJsonl.addEventListener("click", () => {
-  if (!isLiveMovingMode() || rawTableEvents.length === 0) return;
+  if (!isMovingMediaMode() || rawTableEvents.length === 0) return;
   const jsonl = formatTableEventsJsonl(rawTableEvents, cardCorrections);
   if (!jsonl) return;
   downloadBlob(new Blob([jsonl], { type: "application/x-ndjson;charset=utf-8" }), "tabletopcv-events.jsonl");

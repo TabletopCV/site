@@ -880,6 +880,20 @@
   overflow-y: auto;
 }
 
+.studio-sel-strip:has(.studio-fix-editor:not([hidden])) {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  border-bottom: 0;
+  overflow: hidden;
+}
+
+.studio-result-panel:has(.studio-fix-editor:not([hidden])) .studio-rpanel {
+  display: none;
+}
+
 .studio-sel-empty .studio-empty {
   font-size: 0.8125rem;
 }
@@ -1104,6 +1118,8 @@
   display: flex;
   flex-direction: column;
   gap: 7px;
+  min-height: 0;
+  flex: 1 1 auto;
 }
 
 .studio-fix-head {
@@ -1136,7 +1152,9 @@
   list-style: none;
   margin: 0;
   padding: 4px 0;
-  max-height: min(168px, 26vh);
+  max-height: none;
+  min-height: 0;
+  flex: 0 1 auto;
   overflow-y: auto;
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
@@ -1181,6 +1199,7 @@
 }
 
 .studio-fix-foot {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1212,13 +1231,22 @@
   outline-offset: 2px;
 }
 
-/* Scrollable Hairline Row Lists (Zero Boxes-Inside-Boxes) */
+/* Scrollable Hairline Row Lists with Subtle Scrollability Shadows */
 .studio-rpanel {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
+  background:
+    linear-gradient(var(--bg-card) 30%, transparent) center top,
+    linear-gradient(transparent, var(--bg-card) 70%) center bottom,
+    radial-gradient(farthest-side at 50% 0, rgba(0, 0, 0, 0.22), transparent) center top,
+    radial-gradient(farthest-side at 50% 100%, rgba(0, 0, 0, 0.22), transparent) center bottom;
+  background-repeat: no-repeat;
+  background-size: 100% 24px, 100% 24px, 100% 10px, 100% 10px;
+  background-attachment: local, local, scroll, scroll;
 }
 
 .studio-tl-controls {
@@ -1660,6 +1688,21 @@
   font-size: 0.75rem;
 }
 
+.studio-build-prereqs {
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+  color: var(--fg-2);
+  font-size: 0.84375rem;
+  line-height: 1.45;
+}
+
+.studio-build-prereqs strong {
+  color: var(--fg);
+}
+
 .studio-build-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(300px, 1fr);
@@ -1791,7 +1834,7 @@
 .studio-hint {
   margin: 0;
   font-size: 0.8125rem;
-  color: var(--link);
+  color: var(--fg-2);
 }
 
 .studio-queue-list {
@@ -2218,12 +2261,20 @@
   color: var(--fg-3);
 }
 
-/* Responsive: Mobile 390x844 puts stage at y~220 and timeline + primary export above the fold */
+/* Responsive: Mobile 390x844 puts stage cleanly above results with zero sticky overlap or letterbox void */
 @media (max-width: 900px) {
   .studio-wb,
   .studio-build-grid {
     grid-template-columns: minmax(0, 1fr);
     gap: 12px;
+  }
+
+  .studio-stage[data-media="image"],
+  .studio-stage[data-media="sample-photo"],
+  .studio-stage[data-media="video"],
+  .studio-stage[data-media="recorded-clip"],
+  .studio-stage[data-media="webcam"] {
+    min-height: 0;
   }
 
   .studio-side {
@@ -2237,14 +2288,29 @@
     overflow: visible;
   }
 
-  .studio-rpanel {
+  .studio-sel-strip,
+  .studio-sel-strip:has(.studio-fix-editor:not([hidden])) {
+    flex: none;
+    max-height: none;
+    border-bottom: 1px solid var(--border-subtle);
     overflow: visible;
   }
 
+  .studio-result-panel:has(.studio-fix-editor:not([hidden])) .studio-rpanel {
+    display: flex;
+  }
+
+  .studio-fix-results {
+    max-height: 200px;
+  }
+
+  .studio-rpanel {
+    overflow: visible;
+    background: none;
+  }
+
   .studio-export-footer {
-    position: sticky;
-    bottom: 0;
-    z-index: 5;
+    position: static;
     border-radius: 0 0 var(--radius-lg) var(--radius-lg);
   }
 }

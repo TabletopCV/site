@@ -391,6 +391,12 @@ function initRealMediaStage(manifest) {
       stillImg.src = stillUrl;
       stillImg.alt = `${game.label} real tabletop gameplay frame with detected cards`;
     }
+    if (slotEl) {
+      slotEl.textContent =
+        game.id === "vanguard"
+          ? "Real tabletop frame · custom Vanguard pack demo (6 games ready in Studio & Chrome)"
+          : "Real tabletop frame · hover or select any card";
+    }
 
     const W = 1600;
     const H = 900;
@@ -1122,6 +1128,8 @@ function initPackDirectory() {
     const storeLink = document.getElementById("pack-handoff-store-link");
     const copyBtn = document.getElementById("pack-handoff-copy-btn");
     const checkBtn = document.getElementById("pack-handoff-check-btn");
+    const mobileBox = document.getElementById("pack-handoff-mobile");
+    const emailLink = document.getElementById("pack-handoff-email-link");
     const statusEl = document.getElementById("pack-handoff-status");
 
     const rawInstall = new URLSearchParams(window.location.search).get("install");
@@ -1144,6 +1152,7 @@ function initPackDirectory() {
       if (storeLink) storeLink.hidden = true;
       if (copyBtn) copyBtn.hidden = true;
       if (checkBtn) checkBtn.hidden = true;
+      if (mobileBox) mobileBox.hidden = true;
       if (statusEl) statusEl.hidden = true;
     } else {
       if (card) card.dataset.state = "valid";
@@ -1151,15 +1160,20 @@ function initPackDirectory() {
         badge.textContent = "Community pack";
         badge.dataset.tone = "valid";
       }
-      if (title) title.textContent = "Ready to install pack";
+      if (title) title.textContent = "2 steps to install this pack";
       if (desc) {
         desc.textContent =
-          "Review the source origin below before approving it in TabletopCV Pack Manager. This page never installs packs without your click.";
+          "1. Install the TabletopCV Chrome extension on your computer. 2. Come back to this tab and click I installed it. You will still approve the source origin before anything loads.";
       }
       if (meta) meta.hidden = false;
       if (originEl) originEl.textContent = parsed.origin;
       if (urlEl) urlEl.textContent = parsed.url;
       if (copyBtn) copyBtn.hidden = false;
+      if (mobileBox) mobileBox.hidden = false;
+      if (emailLink) {
+        const shareLink = `https://tabletop.cv/packs/?install=${encodeURIComponent(parsed.url)}`;
+        emailLink.href = `mailto:?subject=${encodeURIComponent("Install TabletopCV pack on your computer")}&body=${encodeURIComponent(`Open this link in Chrome on your computer to install the pack:\n\n${shareLink}`)}`;
+      }
       if (statusEl) {
         statusEl.textContent = "Checking for TabletopCV extension...";
         statusEl.dataset.tone = "info";
@@ -1170,6 +1184,14 @@ function initPackDirectory() {
         if (installBtn) installBtn.hidden = !ready;
         if (storeLink) storeLink.hidden = ready;
         if (checkBtn) checkBtn.hidden = ready;
+        if (title) {
+          title.textContent = ready ? "Ready to install pack" : "2 steps to install this pack";
+        }
+        if (desc) {
+          desc.textContent = ready
+            ? "Review the source origin below before approving it in TabletopCV Pack Manager. This page never installs packs without your click."
+            : "1. Install the TabletopCV Chrome extension on your computer. 2. Come back to this tab and click I installed it. You will still approve the source origin before anything loads.";
+        }
       };
 
       installBtn?.addEventListener("click", () => {
@@ -1283,7 +1305,7 @@ function initPackDirectory() {
                 statusEl.dataset.tone = "ready";
               } else {
                 statusEl.textContent =
-                  "TabletopCV extension was not detected yet. Install it from the Chrome Web Store, then reload this page or click Check again.";
+                  "TabletopCV extension was not detected yet. Install it from the Chrome Web Store, then reload this page or click I installed it.";
                 statusEl.dataset.tone = "info";
               }
               statusEl.hidden = false;

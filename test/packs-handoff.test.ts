@@ -141,6 +141,9 @@ async function mountPacksDom(opts: HarnessOptions) {
   copyBtn.hidden = true;
   const checkBtn = register(new FakeButtonElement("pack-handoff-check-btn"));
   checkBtn.hidden = true;
+  const mobileBox = register(new FakeElement("p", "pack-handoff-mobile"));
+  mobileBox.hidden = true;
+  const emailLink = register(new FakeElement("a", "pack-handoff-email-link"));
   const statusEl = register(new FakeElement("p", "pack-handoff-status"));
   statusEl.hidden = true;
 
@@ -207,6 +210,8 @@ async function mountPacksDom(opts: HarnessOptions) {
     storeLink,
     copyBtn,
     checkBtn,
+    mobileBox,
+    emailLink,
     statusEl,
     dirBtn,
     dirStatus,
@@ -462,8 +467,40 @@ describe("public/site.js packs extension helpers", () => {
       expect(validDom.installBtn.hidden).toBe(false);
       expect(validDom.storeLink.hidden).toBe(true);
       expect(validDom.checkBtn.hidden).toBe(true);
+      expect(validDom.title.textContent).toBe("Ready to install pack");
+      expect(validDom.desc.textContent).toContain("Review the source origin");
+      expect(validDom.desc.textContent).not.toContain("I installed it");
+      expect(validDom.mobileBox.hidden).toBe(false);
+      expect(validDom.emailLink.href).toContain("mailto:?");
+      expect(validDom.emailLink.href).toContain(encodeURIComponent(encodeURIComponent(VALID_PACK_URL)));
       expect(validDom.dirBtn.textContent).toBe("Install in Chrome");
       expect(validDom.statusEl.hidden).toBe(true);
+
+      let extInstalled = false;
+      const noExtDom = await mountPacksDom({
+        search: `?install=${encodeURIComponent(VALID_PACK_URL)}`,
+        sendMessage(_extId, _payload, cb) {
+          cb({ ok: extInstalled });
+        },
+      });
+      await flushMicrotasks();
+      expect(noExtDom.title.textContent).toBe("2 steps to install this pack");
+      expect(noExtDom.desc.textContent).toContain("I installed it");
+      expect(noExtDom.mobileBox.hidden).toBe(false);
+      expect(noExtDom.emailLink.href).toContain("mailto:?");
+      expect(noExtDom.installBtn.hidden).toBe(true);
+      expect(noExtDom.storeLink.hidden).toBe(false);
+      expect(noExtDom.checkBtn.hidden).toBe(false);
+
+      // Clicking "I installed it" after installing upgrades title, description, and buttons.
+      extInstalled = true;
+      noExtDom.checkBtn.click();
+      await flushMicrotasks();
+      expect(noExtDom.title.textContent).toBe("Ready to install pack");
+      expect(noExtDom.desc.textContent).toContain("Review the source origin");
+      expect(noExtDom.installBtn.hidden).toBe(false);
+      expect(noExtDom.storeLink.hidden).toBe(true);
+      expect(noExtDom.checkBtn.hidden).toBe(true);
 
       const invalidDom = await mountPacksDom({
         search: "?install=javascript:alert(1)",
@@ -479,6 +516,7 @@ describe("public/site.js packs extension helpers", () => {
       expect(invalidDom.storeLink.hidden).toBe(true);
       expect(invalidDom.copyBtn.hidden).toBe(true);
       expect(invalidDom.checkBtn.hidden).toBe(true);
+      expect(invalidDom.mobileBox.hidden).toBe(true);
     });
 
     it("does not let a stale initial ping wipe a newer copy status message", async () => {

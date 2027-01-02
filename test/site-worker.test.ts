@@ -912,6 +912,16 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(html).toContain("v0.26.0");
     expect(html).toContain("v0.25.0");
     expect(html).not.toContain("v0.20.0");
+    expect(html).toContain('href="/studio/">Open Studio</a>');
+    expect(html).toContain('href="/packs/#extension">Watch with Chrome</a>');
+    expect(html).toContain('class="hero-jumps"');
+    expect(html).toContain('class="mobile-chrome-note"');
+    expect(html).toContain("Send link to computer");
+    expect(html).toContain("Chrome on a computer");
+    expect(html).toContain("19,800 physical printings");
+    expect(html).toContain("v0.25.0, unchanged in v0.26.0");
+    expect(html).toContain("pip install tabletopcv");
+    expect(html).toContain('href="https://github.com/TabletopCV/tabletopcv/tree/main/browser"');
     expect(html).toContain('href="/packs/#extension"');
     expect(html).not.toContain("pre-store");
     expect(html).not.toContain("Open replay inspector");
@@ -942,23 +952,29 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     ]);
     expect(packsHtml).toContain("Reference Packs");
     expect(packsHtml).toContain("99,459 physical cards");
+    expect(packsHtml).toContain("Add to Chrome</a>");
     expect(packsHtml).toContain("Build a pack</a>");
     expect(packsHtml).toContain('href="/studio/#build"');
-    expect(packsHtml).toContain('href="#community-packs">Reference packs</a>');
-    expect(packsHtml).toContain('href="#extension">Watch with Chrome</a>');
     const packsHeroBlock = packsHtml.match(/<section class="hero packs-hero"[\s\S]*?<\/section>/)?.[0] ?? "";
-    expect(packsHeroBlock.indexOf('href="#community-packs"')).toBeLessThan(packsHeroBlock.indexOf('href="#extension"'));
+    expect(packsHeroBlock).toContain("https://chromewebstore.google.com/detail/tabletopcv/hhlmlndaafgjmhbppodgmhebpjbpofaf");
+    expect(packsHeroBlock).not.toContain('href="#community-packs"');
+    expect(packsHeroBlock.indexOf("Add to Chrome")).toBeLessThan(packsHeroBlock.indexOf("Build a pack"));
     expect(packsHtml).toContain('id="extension"');
     expect(packsHtml).toContain("Watch on YouTube &amp; Twitch.");
     expect(packsHtml).toContain("Watching a stream");
     expect(packsHtml).toContain("Bringing your own game");
+    expect(packsHtml).toContain("Also built on TabletopCV:");
+    expect(packsHtml).toContain("I installed it");
+    expect(packsHtml).toContain('id="pack-handoff-mobile"');
+    expect(packsHtml).not.toContain("Consent Card");
+    expect(packsHtml).not.toContain("Detail matching");
+    expect(packsHtml).not.toContain(">Reference</span>");
     expect(packsHtml).toContain("https://tabletop.cv/packs/?install=");
     expect(packsHtml).not.toContain("alongside <code>https://tabletop.cv/extension</code>");
     expect(packsHtml).toContain("https://chromewebstore.google.com/detail/tabletopcv/hhlmlndaafgjmhbppodgmhebpjbpofaf");
     expect(packsHtml).toContain("https://github.com/TabletopCV/tabletopcv/tree/main/extension");
     expect(packsHtml).not.toContain("pre-store");
     expect(packsHtml).not.toContain("listing is queued");
-    expect(packsHtml).toContain("Hugging Face Datasets, GitHub Pages, or object storage");
     expect(packsHtml).not.toContain("GitHub Releases");
     expect(packsHtml).not.toContain("Build and verify in one command");
     expect(packsHtml).not.toContain("overlays via <code>tabletopcv serve</code>");
@@ -966,6 +982,7 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(packsHtml).toContain('href="/docs/serve/"');
     expect(packsHtml).toContain('href="/docs/extension/"');
     expect(packsHtml).toContain('href="/docs/pack-spec/"');
+    expect(packsHtml).toContain('href="/docs/your-game/"');
     expect(packsHtml).not.toContain('data-pack-id="toy-game"');
     expect(packsHtml).not.toContain("Synthetic test pack");
     expect(packsHtml).not.toContain("Toy Card Game");
@@ -1031,13 +1048,10 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(packsHtml).toContain('href="/docs/"');
     expect(packsHtml).toContain("tabletopcv-pack.json");
     expect(packsHtml).toContain("tabletopcv pack build");
-    expect(packsHtml).toContain("$WORK/tabletopcv-try");
     expect(packsHtml).toContain("tabletopcv pack verify");
-    expect(packsHtml).toContain("6559a54e1a5aae57440b60dd542c310d7ff75661/riftbound-pack.json");
     expect(packsHtml).not.toContain('commandfor="pack-url-toy"');
     expect(packsHtml).toContain('href="/privacy/"');
     expect(packsHtml).toContain(supportEmail);
-    expect(packsHtml).toContain('command="--copy"');
 
     // /privacy/ page shares the same Palette #1 Warm Paper + Dark Mode system, 4-item top nav,
     // strict CSP hygiene, honest website + extension disclosures, and contact links.
@@ -1101,6 +1115,10 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(tablistBlock).not.toContain("border-bottom");
     expect(siteCss).toContain(".thumb.thumb--landscape");
     expect(siteCss).toContain("aspect-ratio: 88 / 63;");
+    // Hero radial wash stays clipped within .hero so /packs/?install= has no glow seam.
+    const heroBeforeBlock = siteCss.match(/\.hero::before\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(heroBeforeBlock).toContain("inset: 0;");
+    expect(heroBeforeBlock).not.toContain("-64px");
   });
 
   it("matches live Cloudflare Worker configuration in wrangler.jsonc", () => {
