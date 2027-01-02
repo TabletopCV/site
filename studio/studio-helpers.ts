@@ -15,10 +15,16 @@ import {
   validatePackManifest,
 } from "@tabletopcv/core";
 import {
+  BoardGraph,
+  type BoardObservation,
   eventsToJsonl,
+  type LayoutSuggestion,
   pointInQuad,
+  quadTiltDeg,
   type TableEventV2,
+  TableLayout,
   type TableNormalizedRect,
+  TableStateV2,
 } from "@tabletopcv/core/experimental";
 import { validatePackHttpsUrl } from "@tabletopcv/core/internal";
 import type { StudioTableLayout } from "./studio-protocol.js";
@@ -1826,13 +1832,134 @@ export function appendBoundedTableEvents(
 }
 
 /**
+ * Replay a pre-recorded `SampleReplayData` clip through `@tabletopcv/core/experimental`'s real
+ * `BoardGraph` and `TableStateV2` in memory (zero model download) so Studio exposes live
+ * Play-by-Play rows, interactive seat switching, and canonical `TableEventV2` JSONL at t=0.
+ */
+export function computeRecordedPlayByPlay(
+  replay: SampleReplayData,
+  layout: StudioTableLayout,
+): {
+  readonly sessionId: string;
+  readonly events: TableEventV2[];
+  readonly layoutSuggestion: LayoutSuggestion | null;
+} {
+  const fw = replay.frameWidth > 0 ? replay.frameWidth : 1280;
+  const fh = replay.frameHeight > 0 ? replay.frameHeight : 720;
+  const sessionId = `sample-${replay.game}-${layout}`;
+  const boardGraph = new BoardGraph();
+  const tableState = new TableStateV2(TableLayout.preset(layout), {
+    sessionId,
+    emitSnapshots: false,
+  });
+
+  const events: TableEventV2[] = [];
+  let layoutSuggestion: LayoutSuggestion | null = null;
+
+  for (let fi = 0; fi < replay.frames.length; fi += 1) {
+    const frame = replay.frames[fi]!;
+    const observations: BoardObservation[] = frame.boxes.map((b, detIndex) => {
+      const quad: Quad = [
+        [b.quad[0][0] * fw, b.quad[0][1] * fh],
+        [b.quad[1][0] * fw, b.quad[1][1] * fh],
+        [b.quad[2][0] * fw, b.quad[2][1] * fh],
+        [b.quad[3][0] * fw, b.quad[3][1] * fh],
+      ];
+      let minX = quad[0][0];
+      let maxX = quad[0][0];
+      let minY = quad[0][1];
+      let maxY = quad[0][1];
+      for (let p = 1; p < 4; p += 1) {
+        const pt = quad[p]!;
+        if (pt[0] < minX) minX = pt[0];
+        if (pt[0] > maxX) maxX = pt[0];
+        if (pt[1] < minY) minY = pt[1];
+        if (pt[1] > maxY) maxY = pt[1];
+      }
+      const sim = b.confidencePct > 0 ? Math.min(1, b.confidencePct / 100) : 0.8;
+      return {
+        detIndex,
+        box: [minX, minY, Math.max(1, maxX - minX), Math.max(1, maxY - minY)],
+        detScore: 0.9,
+        cls: 0,
+        quad,
+        tiltDeg: quadTiltDeg(quad),
+        orientation: 0,
+        topCandidates: [
+          {
+            identity: b.name || b.cardId,
+            cardId: b.cardId,
+            name: b.name || b.cardId,
+            similarity: sim,
+          },
+        ],
+        top1Sim: sim,
+        margin: 0.15,
+        rawAccepted: true,
+        qualityScore: 0.9,
+      };
+    });
+
+    const handPixelBoxes: Array<readonly [number, number, number, number]> = [];
+    const handNormRects: TableNormalizedRect[] = [];
+    for (let hi = 0; hi < frame.hands.length; hi += 1) {
+      const poly = frame.hands[hi]!;
+      if (poly.length < 3) continue;
+      let minX = poly[0]![0];
+      let maxX = poly[0]![0];
+      let minY = poly[0]![1];
+      let maxY = poly[0]![1];
+      for (let p = 1; p < poly.length; p += 1) {
+        const pt = poly[p]!;
+        if (pt[0] < minX) minX = pt[0];
+        if (pt[0] > maxX) maxX = pt[0];
+        if (pt[1] < minY) minY = pt[1];
+        if (pt[1] > maxY) maxY = pt[1];
+      }
+      const x0 = Math.max(0, Math.min(1, minX));
+      const y0 = Math.max(0, Math.min(1, minY));
+      const x1 = Math.max(0, Math.min(1, maxX));
+      const y1 = Math.max(0, Math.min(1, maxY));
+      const nw = x1 - x0;
+      const nh = y1 - y0;
+      if (x0 < 1 && y0 < 1 && nw > 0 && nh > 0) {
+        handPixelBoxes.push([x0 * fw, y0 * fh, nw * fw, nh * fh]);
+        handNormRects.push([x0, y0, nw, nh]);
+      }
+    }
+
+    const boardStep = boardGraph.step(frame.t, observations, null, {
+      handBoxes: handPixelBoxes,
+      frameSize: [fw, fh],
+      checkDiscontinuity: false,
+    });
+    const tableStep = tableState.step(boardStep, {
+      frameSize: [fw, fh],
+      hands: handNormRects,
+      emitSnapshot: false,
+    });
+    for (let ei = 0; ei < tableStep.events.length; ei += 1) {
+      events.push(tableStep.events[ei]!);
+    }
+    if (layout === "unset") {
+      const suggestion = tableState.suggestLayout({ hands: tableStep.hands });
+      if (suggestion) layoutSuggestion = suggestion;
+    }
+  }
+
+  return { sessionId, events, layoutSuggestion };
+}
+
+/**
  * Project raw `TableEventV2` records (with active user corrections) into clean play-by-play rows
  * for Studio's Timeline panel. Keeps Palette #1 state categories (`lock`, `rot`, `hold`, `fixed`).
  */
 export function formatPlayByPlayRows(
   rawEvents: readonly TableEventV2[],
   corrections: CardCorrectionMap,
+  activeLayout: StudioTableLayout = "unset",
 ): PlayByPlayRow[] {
+  const layoutGeometry = activeLayout !== "unset" ? TableLayout.preset(activeLayout) : null;
   const rows: PlayByPlayRow[] = [];
   for (let i = 0; i < rawEvents.length; i += 1) {
     const ev = rawEvents[i]!;
@@ -1870,7 +1997,21 @@ export function formatPlayByPlayRows(
     if (ev.kind === "card.entered") {
       const relinked = ev.payload.relinked === true;
       const parts: string[] = [];
-      const seat = formatSeatLabel(ev.payload.seat);
+      let seat = formatSeatLabel(ev.payload.seat);
+      if (!seat && layoutGeometry && ev.payload.suspectOverlay !== true) {
+        const rawCenter = ev.payload.center;
+        if (
+          Array.isArray(rawCenter) &&
+          rawCenter.length === 2 &&
+          typeof rawCenter[0] === "number" &&
+          typeof rawCenter[1] === "number" &&
+          Number.isFinite(rawCenter[0]) &&
+          Number.isFinite(rawCenter[1])
+        ) {
+          const inferred = layoutGeometry.seatFor(rawCenter[0], rawCenter[1]);
+          if (inferred) seat = formatSeatLabel(inferred.seatId);
+        }
+      }
       if (seat) parts.push(seat);
       const trans = formatTransitionLabel(ev.payload.transition);
       if (trans) parts.push(trans);

@@ -735,6 +735,39 @@ async function run() {
       sampleVerified = true;
 
       if (hoverTarget.hasSampleClip) {
+        // Verify t=0 recorded sample exposes real Play-by-Play, Seats switching, and Events JSONL with zero model download.
+        const t0PbpCheck = await evalJs(`(() => {
+          const controls = document.getElementById("timeline-controls");
+          const pbpBtn = document.getElementById("btn-timeline-playbyplay");
+          const layoutSel = document.getElementById("table-layout-select");
+          const jsonlBtn = document.getElementById("btn-export-jsonl");
+          const importFixesHidden = document.getElementById("btn-import-fixes").hidden;
+          const controlsHidden = controls.hidden;
+          const countBefore = Number(document.getElementById("playbyplay-count").textContent || "0");
+          pbpBtn.click();
+          layoutSel.value = "2p_lr";
+          layoutSel.dispatchEvent(new Event("change", { bubbles: true }));
+          const listText = document.getElementById("playbyplay-list").textContent || "";
+          const rowsAfter = document.querySelectorAll("#playbyplay-list > li").length;
+          layoutSel.value = "unset";
+          layoutSel.dispatchEvent(new Event("change", { bubbles: true }));
+          document.getElementById("btn-timeline-appearances").click();
+          return {
+            controlsHidden,
+            countBefore,
+            rowsAfter,
+            hasSeatA: listText.includes("Seat A"),
+            jsonlHidden: jsonlBtn.hidden,
+            jsonlDisabled: jsonlBtn.disabled,
+            importFixesHidden,
+          };
+        })()`);
+        assert(t0PbpCheck.controlsHidden === false, "t=0 recorded sample must expose Play-by-Play controls");
+        assert(t0PbpCheck.countBefore > 0 && t0PbpCheck.rowsAfter === t0PbpCheck.countBefore, `t=0 recorded sample must populate real Play-by-Play rows: ${JSON.stringify(t0PbpCheck)}`);
+        assert(t0PbpCheck.hasSeatA === true, `Switching recorded sample Seats to 2p_lr must label Seat A rows: ${JSON.stringify(t0PbpCheck)}`);
+        assert(t0PbpCheck.jsonlHidden === false && t0PbpCheck.jsonlDisabled === false, `t=0 recorded sample must enable Events JSONL export: ${JSON.stringify(t0PbpCheck)}`);
+        assert(t0PbpCheck.importFixesHidden === true, "t=0 recorded sample footer must hide Import fixes until user edits or loads own media");
+
         // Trigger live browser inference via the Run live link (or already live if no recorded replay).
         const runLiveVisible = await evalJs(`!document.getElementById("btn-run-live").hidden`);
         if (runLiveVisible) {
@@ -1109,7 +1142,7 @@ async function run() {
 
       // 1-click card correction persists across live worker frames, supports catalog pick, custom names, false-hit dismiss, undo, and reset.
       const beforeFixTimeline = await regEval(`document.getElementById("timeline-list").textContent`);
-      assert(beforeFixTimeline.includes("Check"), `Expected low-confidence Check badge before fix, got: ${beforeFixTimeline}`);
+      assert(beforeFixTimeline.includes("Verify"), `Expected low-confidence Verify badge before fix, got: ${beforeFixTimeline}`);
       await regEval(`(() => {
         document.getElementById("btn-fix-card").click();
         const input = document.getElementById("card-fix-input");

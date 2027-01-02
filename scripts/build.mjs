@@ -121,7 +121,7 @@ function adaptiveInspectFooter(repoUrl, version) {
   <div class="footer-row">
     <nav class="footer-map" aria-label="Footer">
       <p><b>Use it</b><a href="/studio/">Studio</a><a href="/packs/">Game packs</a><a href="/packs/#extension">Chrome extension</a></p>
-      <p><b>Run it</b><a href="/docs/bridge/">OBS bridge</a><a href="/docs/serve/">Local API</a><a href="/docs/">Browser SDK</a><a href="/inspect/" aria-current="page">Vision debugger</a></p>
+      <p><b>Run it</b><a href="/docs/bridge/">OBS bridge</a><a href="/docs/serve/">Local API</a><a href="https://github.com/TabletopCV/tabletopcv/tree/main/browser" target="_blank" rel="noopener noreferrer">Browser SDK</a><a href="/inspect/" aria-current="page">Vision debugger</a></p>
       <p><b>Project</b><a href="/docs/">Docs</a><a href="${escapeAttr(repoUrl)}" target="_blank" rel="noopener noreferrer">GitHub</a><a href="https://discord.gg/dsmmyU6RTG" target="_blank" rel="noopener noreferrer">Discord</a><a href="https://pypi.org/project/tabletopcv/" target="_blank" rel="noopener noreferrer">PyPI (v${escapeAttr(version)})</a><a href="https://www.npmjs.com/package/@tabletopcv/core" target="_blank" rel="noopener noreferrer">npm (@tabletopcv/core)</a><a href="/privacy/">Privacy</a><a href="/notices.txt">Third-party notices</a><a href="mailto:support@tabletop.cv">support@tabletop.cv</a></p>
     </nav>
     <p class="footer-note">
@@ -764,7 +764,7 @@ export async function buildSite({
       packsHtml = replaceOnce(
         packsHtml,
         "<!-- TABLETOPCV_EXTENSION_WALKTHROUGH_MEDIA -->",
-        `<div class="path-video-wrap"><div class="tcv-video-shell"><video class="path-video" controls playsinline preload="metadata" width="1280" height="720"${extWalkthrough.poster ? ` poster="${escapeAttr(extWalkthrough.poster)}"` : ""} src="${escapeAttr(extWalkthrough.src)}"></video><button type="button" class="tcv-video-play" aria-label="Play Chrome extension walkthrough video"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg></button></div><p class="path-video-cap">Walkthrough: build a pack, host 3 files, and share with Chrome viewers.</p></div>`,
+        `<div class="path-video-wrap"><div class="tcv-video-shell"><video class="path-video" controls playsinline preload="metadata" width="1280" height="720"${extWalkthrough.poster ? ` poster="${escapeAttr(extWalkthrough.poster)}"` : ""} src="${escapeAttr(extWalkthrough.src)}"></video><button type="button" class="tcv-video-play" aria-label="Play Chrome extension walkthrough video"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg></button></div><p class="path-video-cap">Walkthrough: build a pack, upload the pack files, and share one install link.</p></div>`,
         "packs/index.html",
       );
     } else {

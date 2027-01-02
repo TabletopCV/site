@@ -83,8 +83,11 @@
             <button type="button" class="btn primary" id="pack-handoff-install-btn" hidden>Install in TabletopCV</button>
             <a class="btn primary" id="pack-handoff-store-link" href="https://chromewebstore.google.com/detail/tabletopcv/hhlmlndaafgjmhbppodgmhebpjbpofaf" target="_blank" rel="noopener noreferrer" hidden>Get Chrome Extension</a>
             <button type="button" class="btn" id="pack-handoff-copy-btn" hidden>Copy pack URL</button>
-            <button type="button" class="btn" id="pack-handoff-check-btn" hidden>Check again</button>
+            <button type="button" class="btn" id="pack-handoff-check-btn" hidden>I installed it</button>
           </div>
+          <p class="pack-handoff-mobile" id="pack-handoff-mobile" hidden>
+            Needs Chrome on a computer. <a id="pack-handoff-email-link" href="mailto:?subject=Install%20TabletopCV%20pack">Send this link to your computer</a> or copy the URL above.
+          </p>
           <p class="pack-status" id="pack-handoff-status" role="status" aria-live="polite" hidden></p>
         </div>
       </div>
@@ -94,14 +97,16 @@
       <div class="wrap">
         <h1 id="packs-title">Game <span class="lockon">packs.<b aria-hidden="true"><i></i><i></i><i></i><i></i></b></span></h1>
         <p class="lead">
-          Find your game, or add it. A game pack holds the card list and recognition index for one
-          TCG, with zero custom training and zero card images copied or redistributed.
+          A game pack holds the card list and visual index for one TCG. Card artwork stays on its
+          attributed host and is never copied into the pack.
         </p>
         <div class="actions">
-          <a class="btn primary" href="/studio/#build">Build a pack</a>
-          <a class="btn" href="#community-packs">Reference packs</a>
-          <a class="btn" href="#extension">Watch with Chrome</a>
+          <a class="btn primary" href="https://chromewebstore.google.com/detail/tabletopcv/hhlmlndaafgjmhbppodgmhebpjbpofaf" target="_blank" rel="noopener noreferrer">Add to Chrome</a>
+          <a class="btn" href="/studio/#build">Build a pack</a>
         </div>
+        <p class="packs-hero-note">
+          Free · Chrome on a computer <span class="mobile-only-inline">· <a href="mailto:?subject=Install%20TabletopCV%20in%20Chrome&amp;body=Open%20TabletopCV%20in%20Chrome%20on%20your%20computer%20for%20card%20hovers%20on%20YouTube%20and%20Twitch%3A%20https%3A%2F%2Ftabletop.cv%2Fpacks%2F%23extension">Send link to computer</a></span>
+        </p>
       </div>
     </section>
 
@@ -109,8 +114,8 @@
       <div class="wrap">
         <h2 id="community-packs-title">Reference Packs</h2>
         <p class="packs-intro">
-          99,459 physical cards across 6 reference games (Apache-2.0).
-          Zero card artwork is stored or redistributed; every reference pack links to attributed
+          99,459 physical cards across 6 games (Apache-2.0).
+          Zero card artwork is stored or redistributed; every pack links to attributed
           card art via Scryfall, TCGdex, DuelSight, Kenbunshoku, Lorcast, or RiftSight.
         </p>
 
@@ -119,13 +124,11 @@
             <div>
               <div class="pack-head">
                 <h3>Magic: The Gathering</h3>
-                <span class="pack-badge">Reference</span>
               </div>
-              <p>Reference pack covering Magic printings with attributed Scryfall artwork links.</p>
+              <p>Magic printings ready for Studio and Chrome hovers, with Scryfall artwork links.</p>
               <dl class="pack-facts">
                 <div><dt>Indexed cards</dt><dd>54,091</dd></div>
                 <div><dt>Card art</dt><dd>Scryfall</dd></div>
-                <div><dt>Detail matching</dt><dd>Base</dd></div>
               </dl>
             </div>
             <div>
@@ -141,13 +144,11 @@
             <div>
               <div class="pack-head">
                 <h3>Pokémon TCG</h3>
-                <span class="pack-badge">Reference</span>
               </div>
-              <p>Reference pack covering Pokémon TCG cards with attributed TCGdex artwork links.</p>
+              <p>Pokémon TCG cards ready for Studio and Chrome hovers, with TCGdex artwork links.</p>
               <dl class="pack-facts">
                 <div><dt>Indexed cards</dt><dd>19,800</dd></div>
                 <div><dt>Card art</dt><dd>TCGdex</dd></div>
-                <div><dt>Detail matching</dt><dd>Base</dd></div>
               </dl>
             </div>
             <div>
@@ -163,13 +164,11 @@
             <div>
               <div class="pack-head">
                 <h3>Yu-Gi-Oh!</h3>
-                <span class="pack-badge">Reference</span>
               </div>
-              <p>Reference pack covering Yu-Gi-Oh! printings with attributed DuelSight artwork links.</p>
+              <p>Yu-Gi-Oh! printings ready for Studio and Chrome hovers, with DuelSight artwork links.</p>
               <dl class="pack-facts">
                 <div><dt>Indexed cards</dt><dd>14,639</dd></div>
                 <div><dt>Card art</dt><dd>DuelSight</dd></div>
-                <div><dt>Detail matching</dt><dd>Base</dd></div>
               </dl>
             </div>
             <div>
@@ -185,13 +184,11 @@
             <div>
               <div class="pack-head">
                 <h3>One Piece</h3>
-                <span class="pack-badge">Reference</span>
               </div>
-              <p>Reference pack covering One Piece Card Game with fine-detail matching and attributed Kenbunshoku artwork links.</p>
+              <p>One Piece Card Game with fine-detail matching and Kenbunshoku artwork links.</p>
               <dl class="pack-facts">
                 <div><dt>Indexed cards</dt><dd>5,880</dd></div>
                 <div><dt>Card art</dt><dd>Kenbunshoku</dd></div>
-                <div><dt>Detail matching</dt><dd>Spatial</dd></div>
               </dl>
             </div>
             <div>
@@ -207,13 +204,11 @@
             <div>
               <div class="pack-head">
                 <h3>Disney Lorcana</h3>
-                <span class="pack-badge">Reference</span>
               </div>
-              <p>Reference pack covering Disney Lorcana cards with attributed Lorcast artwork links.</p>
+              <p>Disney Lorcana cards ready for Studio and Chrome hovers, with Lorcast artwork links.</p>
               <dl class="pack-facts">
                 <div><dt>Indexed cards</dt><dd>3,515</dd></div>
                 <div><dt>Card art</dt><dd>Lorcast</dd></div>
-                <div><dt>Detail matching</dt><dd>Base</dd></div>
               </dl>
             </div>
             <div>
@@ -229,13 +224,11 @@
             <div>
               <div class="pack-head">
                 <h3>Riftbound</h3>
-                <span class="pack-badge">Reference</span>
               </div>
-              <p>Reference pack with fine-detail matching and attributed RiftSight artwork links.</p>
+              <p>Riftbound cards with fine-detail matching and RiftSight artwork links.</p>
               <dl class="pack-facts">
                 <div><dt>Indexed cards</dt><dd>1,534</dd></div>
                 <div><dt>Card art</dt><dd>RiftSight</dd></div>
-                <div><dt>Detail matching</dt><dd>Spatial</dd></div>
               </dl>
             </div>
             <div>
@@ -262,13 +255,7 @@
         <h2 id="extension-title">Watch on YouTube &amp; Twitch.</h2>
         <p class="packs-intro">
           Run any game pack as a local card hover overlay with the Chrome extension (runs on your
-          device, zero tracking). Approve a pack's card art host on the Consent Card to see full
-          card artwork on hover. Watching Riftbound, One Piece, Yu-Gi-Oh!, or Magic? Dedicated
-          extensions already exist:
-          <a href="https://riftsight.gg" target="_blank" rel="noopener noreferrer">RiftSight</a>,
-          <a href="https://github.com/ryangswe/kenbunshoku" target="_blank" rel="noopener noreferrer">Kenbunshoku</a>,
-          <a href="https://github.com/ryangswe/duelsight" target="_blank" rel="noopener noreferrer">DuelSight</a>, and
-          <a href="https://chromewebstore.google.com/detail/scryframe/mlmogdcgfhbhanmnhimogapcipponohj" target="_blank" rel="noopener noreferrer">Scryframe</a>.
+          device, zero tracking). Approve a pack's card art host once to see full card artwork on hover.
         </p>
 
         <div class="path-card">
@@ -276,9 +263,15 @@
             <div class="path-prose">
               <h3>Watching a stream</h3>
               <p class="packs-sublead">
-                Install the Chrome extension from the Chrome Web Store, or build it from source on
-                GitHub. Recognition runs locally, and card artwork loads directly from each pack's
-                approved HTTPS host.
+                Add TabletopCV to Chrome on your computer, pick one of the 6 built-in games, and
+                hover cards right on YouTube or Twitch.
+              </p>
+              <div class="packs-ext-cta">
+                <a class="btn primary" href="https://chromewebstore.google.com/detail/tabletopcv/hhlmlndaafgjmhbppodgmhebpjbpofaf" target="_blank" rel="noopener noreferrer">Add to Chrome</a>
+                <span class="packs-ext-cta-note">Free · Chrome on a computer</span>
+              </div>
+              <p class="mobile-chrome-note mobile-chrome-note--left">
+                On a phone? <a href="mailto:?subject=Install%20TabletopCV%20in%20Chrome&amp;body=Open%20TabletopCV%20in%20Chrome%20on%20your%20computer%20for%20card%20hovers%20on%20YouTube%20and%20Twitch%3A%20https%3A%2F%2Ftabletop.cv%2Fpacks%2F%23extension">Send this link to your computer</a>
               </p>
               <ol class="create-steps packs-viewer-steps">
                 <li>
@@ -287,7 +280,7 @@
                 </li>
                 <li>
                   <b>2</b>
-                  <span><strong>Install a pack in Pack Manager.</strong> Pick a Reference pack in one click, paste a <code>tabletopcv-pack.json</code> URL from your community, or drop a local pack <code>.zip</code> or folder. Review the Consent Card hosts, approve, and hover cards on YouTube or Twitch.</span>
+                  <span><strong>Pick a game in Pack Manager.</strong> Load one of the 6 built-in packs in one click, paste a community <code>tabletopcv-pack.json</code> URL, or drop a local pack <code>.zip</code> or folder. Approve the card art host, then hover cards on YouTube or Twitch.</span>
                 </li>
               </ol>
 
@@ -314,8 +307,11 @@
 
           <div class="packs-ext-verify">
             <p class="packs-ext-note">
+              <strong>Also built on TabletopCV:</strong> dedicated extensions for Riftbound (<a href="https://riftsight.gg" target="_blank" rel="noopener noreferrer">RiftSight</a>), One Piece (<a href="https://github.com/ryangswe/kenbunshoku" target="_blank" rel="noopener noreferrer">Kenbunshoku</a>), Yu-Gi-Oh! (<a href="https://github.com/ryangswe/duelsight" target="_blank" rel="noopener noreferrer">DuelSight</a>), and Magic (<a href="https://chromewebstore.google.com/detail/scryframe/mlmogdcgfhbhanmnhimogapcipponohj" target="_blank" rel="noopener noreferrer">Scryframe</a>).
+            </p>
+            <p class="packs-ext-note">
               <strong>Verify before sharing:</strong> <code>tabletopcv pack verify &lt;your-pack-url&gt;</code>
-              (optional CLI check for CORS and SHA-256)
+              (optional CLI check for CORS and SHA-256).
             </p>
           </div>
 
@@ -333,94 +329,26 @@
 
     <section class="proof packs-workflow" id="build" aria-labelledby="build-title">
       <div class="wrap">
-        <h2 id="build-title">Build and verify from the command line.</h2>
-        <p class="packs-intro">
-          <code>tabletopcv try</code> emits a verified local <code>tabletopcv-pack.json</code>
-          inside your <code>release/</code> folder automatically. Package any release for local
-          folder import or static HTTPS hosting without copying model binaries.
-        </p>
-        <p class="packs-builder-note">
-          Load packs you build directly in Studio for match replays and webcam analysis, in your own
-          OBS overlays via <a href="/docs/bridge/"><code>tabletopcv bridge</code></a>, in local apps
-          via <a href="/docs/serve/"><code>tabletopcv serve</code></a>, or in community browser
-          extensions.
-        </p>
-
-        <div class="path-card">
-          <div class="code-stack">
-            <div class="code-group">
-              <p class="code-label">1. Build a local pack folder</p>
-              <div class="code-block copyable">
-                <span class="copy">
-                  <button type="button" class="copy-button" command="--copy" commandfor="pack-cmd-local" aria-label="Copy local pack build command">
-                    <svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>
-                    <svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>
-                  </button>
-                  <span class="copy-tip" role="status"></span>
-                </span>
-                <pre tabindex="0"><code id="pack-cmd-local">tabletopcv pack build --release "$WORK/tabletopcv-try" --out "$WORK/my-game-pack"</code></pre>
-              </div>
-            </div>
-
-            <div class="code-group">
-              <p class="code-label">2. Build a hosted HTTPS pack (Hugging Face Datasets, GitHub Pages, or object storage)</p>
-              <div class="code-block copyable">
-                <span class="copy">
-                  <button type="button" class="copy-button" command="--copy" commandfor="pack-cmd-hosted" aria-label="Copy hosted HTTPS pack build command">
-                    <svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>
-                    <svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>
-                  </button>
-                  <span class="copy-tip" role="status"></span>
-                </span>
-                <pre tabindex="0"><code id="pack-cmd-hosted">tabletopcv pack build --release "$WORK/tabletopcv-try" \
-  --out "$WORK/my-game-pack-hosted" \
-  --base-url https://cdn.example.com/packs/my-game/</code></pre>
-              </div>
-            </div>
-
-            <div class="code-group">
-              <p class="code-label">3. Verify schema, HTTPS redirects, CORS, byte caps, and SHA-256 hashes</p>
-              <div class="code-block copyable">
-                <span class="copy">
-                  <button type="button" class="copy-button" command="--copy" commandfor="pack-cmd-verify" aria-label="Copy pack verify commands">
-                    <svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>
-                    <svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>
-                  </button>
-                  <span class="copy-tip" role="status"></span>
-                </span>
-                <pre tabindex="0"><code id="pack-cmd-verify">tabletopcv pack verify "$WORK/my-game-pack"
-tabletopcv pack verify https://huggingface.co/ryangdev/tabletopcv-demo-v024/resolve/6559a54e1a5aae57440b60dd542c310d7ff75661/riftbound-pack.json</code></pre>
-              </div>
-            </div>
-          </div>
-
+        <h2 id="build-title">Building from the command line or writing tools?</h2>
+        <div class="path-card packs-dev-card">
+          <p class="packs-dev-lead">
+            Build and verify packs automatically with <code>tabletopcv pack build</code> and
+            <code>tabletopcv pack verify</code>, then run them in Studio, OBS overlays via
+            <a href="/docs/bridge/"><code>tabletopcv bridge</code></a>, or local apps via
+            <a href="/docs/serve/"><code>tabletopcv serve</code></a>.
+          </p>
+          <p class="packs-dev-safety">
+            Packs are data-only (catalogs and visual indexes, never executable code or <code>.onnx</code>
+            weights) and verified with SHA-256 and strict byte caps before loading.
+          </p>
           <div class="starter-links">
-            <span class="starter-label">Pack v1 docs:</span>
+            <span class="starter-label">Developer docs:</span>
             <a href="/docs/pack-spec/">Pack v1 specification</a>
-            <a href="https://github.com/TabletopCV/tabletopcv/blob/main/cardvision/pack/pack_schema.json" target="_blank" rel="noopener noreferrer">JSON Schema (Draft 2020-12)</a>
             <a href="/docs/your-game/">Your game in three lines</a>
+            <a href="https://github.com/TabletopCV/tabletopcv/blob/main/cardvision/pack/pack_schema.json" target="_blank" rel="noopener noreferrer">JSON Schema (Draft 2020-12)</a>
             <a href="https://www.npmjs.com/package/@tabletopcv/core" target="_blank" rel="noopener noreferrer">@tabletopcv/core validators</a>
           </div>
         </div>
-
-        <dl class="pack-guarantees" aria-label="Pack v1 safety guarantees">
-          <div>
-            <dt>Data only, zero model weights</dt>
-            <dd>Packs hold catalogs, embedding banks, and optional spatial indexes. Executable files and <code>.onnx</code> assets are rejected automatically.</dd>
-          </div>
-          <div>
-            <dt>Verified before allocation</dt>
-            <dd>Streaming loaders enforce decoded byte caps (256 KiB manifest, 15 MiB catalog, 50 MiB bank, 40 MiB spatial) and check SHA-256 and binary headers before allocating buffers.</dd>
-          </div>
-          <div>
-            <dt>Origin transparency</dt>
-            <dd>Flat manifests expose every remote host via <code>packOrigins()</code> so viewers can review origins up front before fetching a single byte.</dd>
-          </div>
-          <div>
-            <dt>Python &amp; browser parity</dt>
-            <dd><code>tabletopcv pack verify</code> and <code>@tabletopcv/core</code> enforce identical rules and machine-readable error codes across the full security test suite.</dd>
-          </div>
-        </dl>
       </div>
     </section>
   </main>
@@ -429,7 +357,7 @@ tabletopcv pack verify https://huggingface.co/ryangdev/tabletopcv-demo-v024/reso
     <div class="wrap footer-row">
       <nav class="footer-map" aria-label="Footer">
         <p><b>Use it</b><a href="/studio/">Studio</a><a href="/packs/" aria-current="page">Game packs</a><a href="/packs/#extension">Chrome extension</a></p>
-        <p><b>Run it</b><a href="/docs/bridge/">OBS bridge</a><a href="/docs/serve/">Local API</a><a href="/docs/">Browser SDK</a><a href="/inspect/">Vision debugger</a></p>
+        <p><b>Run it</b><a href="/docs/bridge/">OBS bridge</a><a href="/docs/serve/">Local API</a><a href="https://github.com/TabletopCV/tabletopcv/tree/main/browser" target="_blank" rel="noopener noreferrer">Browser SDK</a><a href="/inspect/">Vision debugger</a></p>
         <p><b>Project</b><a href="/docs/">Docs</a><a href="https://github.com/TabletopCV/tabletopcv" target="_blank" rel="noopener noreferrer">GitHub</a><a href="https://discord.gg/dsmmyU6RTG" target="_blank" rel="noopener noreferrer">Discord</a><a href="https://pypi.org/project/tabletopcv/" target="_blank" rel="noopener noreferrer">PyPI (v0.26.0)</a><a href="https://www.npmjs.com/package/@tabletopcv/core" target="_blank" rel="noopener noreferrer">npm (@tabletopcv/core)</a><a href="/privacy/">Privacy</a><a href="/notices.txt">Third-party notices</a><a href="mailto:support@tabletop.cv">support@tabletop.cv</a></p>
       </nav>
       <p class="footer-note">

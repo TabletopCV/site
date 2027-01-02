@@ -20,6 +20,7 @@ import {
   buildHostingCommandSnippets,
   type CardCorrection,
   collectPackExternalIdKeys,
+  computeRecordedPlayByPlay,
   correctedDisplayKeys,
   createCappedAbortableFetch,
   csvCell,
@@ -1832,6 +1833,149 @@ describe("studio-helpers", () => {
         3,
       );
       expect(noDup.map((e) => e.seq)).toEqual([3, 4, 5]);
+    });
+
+    it("computes real Play-by-Play events and seat labels from recorded sample replays", () => {
+      const replay = {
+        game: "riftbound",
+        durationSec: 6.0,
+        frameWidth: 1280,
+        frameHeight: 720,
+        artTemplate: null,
+        externalIds: new Map<string, Record<string, string>>(),
+        thumbs: new Map<string, string>(),
+        appearances: [],
+        frames: [
+          {
+            t: 0.02,
+            boxes: [
+              {
+                quad: [
+                  [0.18, 0.22],
+                  [0.26, 0.22],
+                  [0.26, 0.36],
+                  [0.18, 0.36],
+                ] as const,
+                state: "lock" as const,
+                cardId: "OGN-089",
+                name: "Mind Rune",
+                confidencePct: 92,
+                tiltDeg: 2,
+              },
+              {
+                quad: [
+                  [0.64, 0.22],
+                  [0.72, 0.22],
+                  [0.72, 0.36],
+                  [0.64, 0.36],
+                ] as const,
+                state: "lock" as const,
+                cardId: "UNL-053",
+                name: "Scuttle Crab",
+                confidencePct: 84,
+                tiltDeg: 1,
+              },
+            ],
+            hands: [],
+          },
+          {
+            t: 1.02,
+            boxes: [
+              {
+                quad: [
+                  [0.18, 0.22],
+                  [0.26, 0.22],
+                  [0.26, 0.36],
+                  [0.18, 0.36],
+                ] as const,
+                state: "lock" as const,
+                cardId: "OGN-089",
+                name: "Mind Rune",
+                confidencePct: 92,
+                tiltDeg: 2,
+              },
+              {
+                quad: [
+                  [0.64, 0.22],
+                  [0.72, 0.22],
+                  [0.72, 0.36],
+                  [0.64, 0.36],
+                ] as const,
+                state: "lock" as const,
+                cardId: "UNL-053",
+                name: "Scuttle Crab",
+                confidencePct: 84,
+                tiltDeg: 1,
+              },
+              {
+                quad: [
+                  [0.18, 0.72],
+                  [0.26, 0.72],
+                  [0.26, 0.86],
+                  [0.18, 0.86],
+                ] as const,
+                state: "lock" as const,
+                cardId: "OGN-114",
+                name: "Progress Day",
+                confidencePct: 86,
+                tiltDeg: 2,
+              },
+            ],
+            hands: [
+              [
+                [0.16, 0.54],
+                [0.28, 0.54],
+                [0.28, 0.71],
+                [0.16, 0.71],
+              ] as const,
+            ],
+          },
+        ],
+      };
+
+      const unsetOut = computeRecordedPlayByPlay(replay, "unset");
+      expect(unsetOut.sessionId).toBe("sample-riftbound-unset");
+      expect(unsetOut.events.some((e) => e.kind === "table.layout")).toBe(true);
+      expect(unsetOut.events.filter((e) => e.kind === "card.entered")).toHaveLength(3);
+      const unsetRows = formatPlayByPlayRows(unsetOut.events, new Map(), "unset");
+      expect(unsetRows).toHaveLength(3);
+      expect(unsetRows[2]!.title).toBe("Progress Day");
+      expect(unsetRows[2]!.subtitle).toContain("from hand");
+      expect(unsetRows[0]!.subtitle).not.toContain("Seat ");
+
+      const lrOut = computeRecordedPlayByPlay(replay, "2p_lr");
+      expect(lrOut.sessionId).toBe("sample-riftbound-2p_lr");
+      const lrRows = formatPlayByPlayRows(lrOut.events, new Map(), "2p_lr");
+      expect(lrRows).toHaveLength(3);
+      expect(lrRows[0]!.subtitle).toContain("Seat A");
+      expect(lrRows[1]!.subtitle).toContain("Seat B");
+      expect(lrRows[2]!.subtitle).toContain("Seat A");
+      expect(lrRows[2]!.subtitle).toContain("from hand");
+
+      // Suspect HUD overlays must never be assigned a seat in UI rows.
+      const hudRows = formatPlayByPlayRows(
+        [
+          {
+            schemaVersion: 2,
+            sessionId: "sample-hud",
+            epoch: 1,
+            seq: 2,
+            frame: 0,
+            tMs: 20,
+            kind: "card.entered",
+            payload: {
+              cardId: "VEN-068",
+              name: "Jayce",
+              center: [0.91, 0.8],
+              seat: null,
+              suspectOverlay: true,
+            },
+          },
+        ],
+        new Map(),
+        "2p_lr",
+      );
+      expect(hudRows[0]!.subtitle).toBe("Entered table");
     });
   });
 });
