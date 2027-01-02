@@ -436,6 +436,16 @@ export function groupDecklistEntries(appearances: readonly CardAppearance[]): De
     }));
 }
 
+function sanitizeExportName(name: string | null | undefined, cardId: string): string {
+  const clean = (raw: string | null | undefined): string =>
+    (raw ?? "")
+      .replace(/[\r\n\t]+/g, " ")
+      .replace(CONTROL_OR_BIDI_STRIP_RE, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  return clean(name) || clean(cardId);
+}
+
 /** Format deduplicated, strictly ascending YouTube description chapters starting at `0:00`. */
 export function formatYoutubeTimestamps(
   appearances: readonly CardAppearance[],
@@ -455,7 +465,8 @@ export function formatYoutubeTimestamps(
     if (row.kind === "opening") {
       const names = row.appearances
         .slice(0, 4)
-        .map((a) => (a.name ?? a.cardId).trim())
+        .map((a) => sanitizeExportName(a.name, a.cardId))
+        .filter(Boolean)
         .join(", ");
       const extra = row.appearances.length > 4 ? ` (+${row.appearances.length - 4} more)` : "";
       lines.push(`0:00 On the table at start: ${names}${extra}`);
@@ -463,7 +474,8 @@ export function formatYoutubeTimestamps(
       lastWasOpening = true;
     } else {
       let stamp = i === 0 && row.tSec < 1 ? "0:00" : formatShortTime(row.tSec);
-      const label = (row.appearance.name ?? row.appearance.cardId).trim();
+      const label = sanitizeExportName(row.appearance.name, row.appearance.cardId);
+      if (!label) continue;
       if (lastWasOpening && stamp === "0:00") {
         stamp = "0:01";
       }
@@ -490,11 +502,12 @@ export interface YoutubeChaptersResult {
 /**
  * Format YouTube-compliant Video Chapters:
  * - Always starts at `0:00`.
- * - Enforces at least `minGapSec` (default 10 s) between chapter timestamps so YouTube renders
- *   progress-bar chapters instead of silently dropping them.
+ * - Enforces at least `minGapSec` (default 10 s) between chapter timestamps (and for the final
+ *   chapter when `durationSec` is supplied) so YouTube renders progress-bar chapters instead of
+ *   silently dropping them.
  * - Merges cards that appear inside a `< minGapSec` window into the active chapter title
  *   (up to 3 card names + `(+N more)`).
- * - When a short clip cannot produce at least `minChapters` (default 3) valid chapters, falls back
+ * - When a clip cannot produce at least `minChapters` (default 3) valid chapters, falls back
  *   to exact clickable description timestamps (`formatYoutubeTimestamps`) and marks
  *   `validYoutubeChapters: false, fallbackUsed: true` so the UI can explain why.
  */
@@ -505,6 +518,7 @@ export function formatYoutubeChapters(
     readonly minChapters?: number;
     readonly openingWindowSec?: number;
     readonly maxNamesPerChapter?: number;
+    readonly durationSec?: number;
   },
 ): YoutubeChaptersResult {
   if (appearances.length === 0) {
@@ -515,7 +529,8 @@ export function formatYoutubeChapters(
   const openingWindowSec = opts?.openingWindowSec ?? OPENING_BOARD_WINDOW_SEC;
   const maxNames = Math.max(1, Math.floor(opts?.maxNamesPerChapter ?? 3));
 
-  const rows = groupTimelineEntries(appearances, openingWindowSec);
+  const finiteAppearances = appearances.filter((a) => Number.isFinite(a.tFirstSec));
+  const rows = groupTimelineEntries(finiteAppearances, openingWindowSec);
   if (rows.length === 0) {
     return { text: "", lineCount: 0, chapterCount: 0, validYoutubeChapters: false, fallbackUsed: false };
   }
@@ -528,11 +543,7 @@ export function formatYoutubeChapters(
   }
 
   const pushUniqueName = (bucket: ChapterBucket, rawName: string): void => {
-    const clean = rawName
-      .replace(/[\r\n\t]+/g, " ")
-      .replace(CONTROL_OR_BIDI_STRIP_RE, "")
-      .replace(/\s+/g, " ")
-      .trim();
+    const clean = sanitizeExportName(rawName, "");
     if (!clean) return;
     const key = clean.toLowerCase();
     if (bucket.seenLower.has(key)) return;
@@ -550,14 +561,18 @@ export function formatYoutubeChapters(
         seenLower: new Set<string>(),
       };
       for (const app of row.appearances) {
-        pushUniqueName(openingBucket, (app.name ?? app.cardId).trim());
+        pushUniqueName(openingBucket, sanitizeExportName(app.name, app.cardId));
       }
-      buckets.push(openingBucket);
+      if (openingBucket.names.length > 0) {
+        buckets.push(openingBucket);
+      }
       continue;
     }
 
+    if (!Number.isFinite(row.tSec)) continue;
     const sec = Math.max(0, Math.floor(row.tSec));
-    const label = (row.appearance.name ?? row.appearance.cardId).trim();
+    const label = sanitizeExportName(row.appearance.name, row.appearance.cardId);
+    if (!label) continue;
 
     if (buckets.length === 0) {
       if (sec >= minGapSec) {
@@ -603,13 +618,30 @@ export function formatYoutubeChapters(
     }
   }
 
-  const chapterLines = buckets.map((bucket) => {
-    const stamp = formatShortTime(bucket.startSec);
-    const shown = bucket.names.slice(0, maxNames).join(", ");
-    const extra = bucket.names.length > maxNames ? ` (+${bucket.names.length - maxNames} more)` : "";
-    const prefix = bucket.isOpening ? "Opening board: " : "";
-    return `${stamp} ${prefix}${shown}${extra}`.trimEnd();
-  });
+  // Fold any trailing chapter shorter than minGapSec before video end into the previous chapter
+  // so YouTube does not reject the entire chapter list for a short final segment.
+  const durationSec = opts?.durationSec;
+  if (typeof durationSec === "number" && Number.isFinite(durationSec) && durationSec > 0) {
+    while (buckets.length >= 2) {
+      const tail = buckets[buckets.length - 1]!;
+      if (durationSec - tail.startSec >= minGapSec) break;
+      buckets.pop();
+      const prev = buckets[buckets.length - 1]!;
+      for (const name of tail.names) {
+        pushUniqueName(prev, name);
+      }
+    }
+  }
+
+  const chapterLines = buckets
+    .filter((bucket) => bucket.names.length > 0)
+    .map((bucket) => {
+      const stamp = formatShortTime(bucket.startSec);
+      const shown = bucket.names.slice(0, maxNames).join(", ");
+      const extra = bucket.names.length > maxNames ? ` (+${bucket.names.length - maxNames} more)` : "";
+      const prefix = bucket.isOpening ? "Opening board: " : "";
+      return `${stamp} ${prefix}${shown}${extra}`.trimEnd();
+    });
 
   if (chapterLines.length >= minChapters) {
     return {
@@ -621,7 +653,7 @@ export function formatYoutubeChapters(
     };
   }
 
-  const fallbackText = formatYoutubeTimestamps(appearances, openingWindowSec);
+  const fallbackText = formatYoutubeTimestamps(finiteAppearances, openingWindowSec);
   const fallbackCount = fallbackText ? fallbackText.split("\n").length : 0;
   return {
     text: fallbackText,
@@ -639,16 +671,17 @@ export function formatYoutubeChapters(
 export function formatPlainDecklistText(appearances: readonly CardAppearance[]): string {
   const entries = groupDecklistEntries(appearances);
   if (entries.length === 0) return "";
-  const names = entries
-    .map((entry) =>
-      entry.name
-        .replace(/[\r\n\t]+/g, " ")
-        .replace(CONTROL_OR_BIDI_STRIP_RE, "")
-        .replace(/\s+/g, " ")
-        .trim(),
-    )
-    .filter(Boolean)
-    .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const entry of entries) {
+    const clean = sanitizeExportName(entry.name, entry.cardId);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    names.push(clean);
+  }
+  names.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
   return names.map((name) => `1 ${name}`).join("\n");
 }
 

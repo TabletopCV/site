@@ -1556,6 +1556,7 @@ gameSelect.addEventListener("change", () => {
   }
 
   lastRealGameValue = choice;
+  cancelFastScan();
   stopLoop();
   activeEngineMeta = null;
   lastRawStageBoxes = [];
@@ -3614,7 +3615,15 @@ analyzeVideo.addEventListener("seeked", () => {
   }
 });
 
+analyzeVideo.addEventListener("durationchange", () => {
+  if (mediaMode === "video" && !fastScanning) {
+    syncTransportUi();
+    syncFastScanBar();
+  }
+});
+
 analyzeVideo.addEventListener("play", () => {
+  if (fastScanning) cancelFastScan({ keepStatus: true });
   syncPlayPauseButton();
   if (mediaMode !== "video" && mediaMode !== "webcam") return;
   if (mediaMode === "webcam" && !webcamEngineReady) return;
@@ -3939,9 +3948,12 @@ function openLiveSampleClip(key: RemoteGameKey): void {
   analyzeVideo.onerror = () => {
     if (token !== engineLoadToken || mediaMode !== "video" || activeSampleKey !== key) return;
     clipFailed = true;
+    cancelFastScan();
     engineLoadToken += 1;
     stopLoop();
     hideStageLoading();
+    btnFastScan.disabled = true;
+    fastScanStatus.textContent = "Video unreadable.";
     setStageChip("error", "Sample clip unavailable");
     showError(analyzeError, "Could not load or decode the sample video clip.");
   };
@@ -4391,8 +4403,11 @@ async function startFastClipScan(): Promise<void> {
     if (!meta || !isScanActive()) return;
 
     // Wait briefly if a single paused seek analysis is still finishing before resetting scanner.
+    // Use setTimeout (never scheduler.yield) so waiting on async worker I/O never starves timers/UI.
     while (analyzeInFlight && isScanActive()) {
-      await yieldToMainThread();
+      await new Promise<void>((resolve) => {
+        window.setTimeout(resolve, 30);
+      });
     }
     if (!isScanActive()) return;
 
@@ -4400,6 +4415,15 @@ async function startFastClipScan(): Promise<void> {
       studioWorker.postMessage({ type: "resetScanner", sessionToken: token } satisfies MainToWorkerMessage);
     }
     seekHighlight = null;
+    lastRawStageBoxes = [];
+    lastSourceStageBoxes = [];
+    lastStageBoxes = [];
+    lastHandPolys = [];
+    lastStateByCardId.clear();
+    selectedBoxIdx = null;
+    hoveredBoxIdx = null;
+    clearCanvas();
+    renderDetectedStageList([]);
     lastRawAppearances = [];
     lastAppearances = [];
     lastTimelineSignature = "";
@@ -4418,6 +4442,7 @@ async function startFastClipScan(): Promise<void> {
     const startedAt = performance.now();
     let consecutiveErrors = 0;
     let framesScanned = 0;
+    let lastScannedSec = 0;
 
     for (let i = 0; i < plan.timestamps.length; i += 1) {
       if (!isScanActive()) return;
@@ -4461,6 +4486,7 @@ async function startFastClipScan(): Promise<void> {
 
       consecutiveErrors = 0;
       framesScanned += 1;
+      lastScannedSec = tSec;
       if (reply.metadata) applyEngineMetadata(reply.metadata);
       else updateEngineSummary(reply.summary);
       renderBoostSummary(reply.boost);
@@ -4523,7 +4549,8 @@ async function startFastClipScan(): Promise<void> {
 
     if (!isScanActive()) return;
     const elapsedSec = Math.max(0.1, (performance.now() - startedAt) / 1000);
-    const speed = plan.durationSec / elapsedSec;
+    const scannedSpanSec = plan.truncated ? Math.max(plan.stepSec, lastScannedSec) : plan.durationSec;
+    const speed = scannedSpanSec / elapsedSec;
     const uniqueCards = groupDecklistEntries(lastAppearances).length;
     const elapsedLabel =
       elapsedSec >= 60
@@ -4531,7 +4558,7 @@ async function startFastClipScan(): Promise<void> {
         : `${elapsedSec.toFixed(1)}s`;
     const speedPart = Number.isFinite(speed) && speed >= 0.1 ? ` (${speed.toFixed(1)}×)` : "";
     const truncPart = plan.truncated ? " · 4h cap reached" : "";
-    const doneMsg = `Scanned ${formatShortTime(plan.durationSec)} in ${elapsedLabel}${speedPart} · ${uniqueCards} unique card${uniqueCards === 1 ? "" : "s"}${truncPart}.`;
+    const doneMsg = `Scanned ${formatShortTime(scannedSpanSec)} in ${elapsedLabel}${speedPart} · ${uniqueCards} unique card${uniqueCards === 1 ? "" : "s"}${truncPart}.`;
 
     fastScanning = false;
     fastScanAbort = null;
@@ -4649,9 +4676,12 @@ function openMediaFile(file: File): void {
 
     analyzeVideo.onerror = () => {
       if (token !== engineLoadToken || mediaMode !== "video") return;
+      cancelFastScan();
       engineLoadToken += 1;
       stopLoop();
       hideStageLoading();
+      btnFastScan.disabled = true;
+      fastScanStatus.textContent = "Video unreadable.";
       setStageChip("error", "Video unreadable");
       showError(analyzeError, "Could not decode that video file. Try an MP4 (H.264) or WebM clip.");
     };
@@ -4960,7 +4990,8 @@ btnCopyPrimary.addEventListener("click", () => {
     }
 
     if (timestampExportMode === "chapters") {
-      const result = formatYoutubeChapters(lastAppearances);
+      const clipDur = effectiveVideoDuration();
+      const result = formatYoutubeChapters(lastAppearances, clipDur > 0 ? { durationSec: clipDur } : undefined);
       if (!result.text) return;
       try {
         await navigator.clipboard.writeText(result.text);
@@ -4969,7 +5000,7 @@ btnCopyPrimary.addEventListener("click", () => {
           showExportNote(`Copied ${result.chapterCount} YouTube chapters (10s+ spacing).`, 3600);
         } else {
           showExportNote(
-            `Clip is short: copied ${result.lineCount} clickable timestamp${result.lineCount === 1 ? "" : "s"} (YouTube progress-bar chapters need 3+ lines, 10s+ apart).`,
+            `Fewer than 3 chapters (10s+ apart): copied ${result.lineCount} clickable timestamp${result.lineCount === 1 ? "" : "s"}.`,
             4800,
           );
         }
