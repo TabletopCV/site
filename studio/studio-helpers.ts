@@ -36,6 +36,9 @@ export const LIVE_ANALYSIS_WIDTH = { min: 720, max: 1280 } as const;
 export const STILL_ANALYSIS_WIDTH = { min: 720, max: 1920 } as const;
 export const OPENING_BOARD_WINDOW_SEC = 0.8;
 export const LOW_CONFIDENCE_THRESHOLD = 0.65;
+export const MAX_FAST_SCAN_FRAMES = 4800;
+export const YOUTUBE_MIN_CHAPTER_GAP_SEC = 10;
+export const YOUTUBE_MIN_CHAPTER_COUNT = 3;
 const MAX_REPLAY_APPEARANCES = 500;
 const MAX_REPLAY_FRAMES = 2000;
 const MAX_REPLAY_BOXES_PER_FRAME = 128;
@@ -433,6 +436,16 @@ export function groupDecklistEntries(appearances: readonly CardAppearance[]): De
     }));
 }
 
+function sanitizeExportName(name: string | null | undefined, cardId: string): string {
+  const clean = (raw: string | null | undefined): string =>
+    (raw ?? "")
+      .replace(/[\r\n\t]+/g, " ")
+      .replace(CONTROL_OR_BIDI_STRIP_RE, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  return clean(name) || clean(cardId);
+}
+
 /** Format deduplicated, strictly ascending YouTube description chapters starting at `0:00`. */
 export function formatYoutubeTimestamps(
   appearances: readonly CardAppearance[],
@@ -452,7 +465,8 @@ export function formatYoutubeTimestamps(
     if (row.kind === "opening") {
       const names = row.appearances
         .slice(0, 4)
-        .map((a) => (a.name ?? a.cardId).trim())
+        .map((a) => sanitizeExportName(a.name, a.cardId))
+        .filter(Boolean)
         .join(", ");
       const extra = row.appearances.length > 4 ? ` (+${row.appearances.length - 4} more)` : "";
       lines.push(`0:00 On the table at start: ${names}${extra}`);
@@ -460,7 +474,8 @@ export function formatYoutubeTimestamps(
       lastWasOpening = true;
     } else {
       let stamp = i === 0 && row.tSec < 1 ? "0:00" : formatShortTime(row.tSec);
-      const label = (row.appearance.name ?? row.appearance.cardId).trim();
+      const label = sanitizeExportName(row.appearance.name, row.appearance.cardId);
+      if (!label) continue;
       if (lastWasOpening && stamp === "0:00") {
         stamp = "0:01";
       }
@@ -474,6 +489,291 @@ export function formatYoutubeTimestamps(
     }
   }
   return lines.join("\n");
+}
+
+export interface YoutubeChaptersResult {
+  readonly text: string;
+  readonly lineCount: number;
+  readonly chapterCount: number;
+  readonly validYoutubeChapters: boolean;
+  readonly fallbackUsed: boolean;
+}
+
+/**
+ * Format YouTube-compliant Video Chapters:
+ * - Always starts at `0:00`.
+ * - Enforces at least `minGapSec` (default 10 s) between chapter timestamps (and for the final
+ *   chapter when `durationSec` is supplied) so YouTube renders progress-bar chapters instead of
+ *   silently dropping them.
+ * - Merges cards that appear inside a `< minGapSec` window into the active chapter title
+ *   (up to 3 card names + `(+N more)`).
+ * - When a clip cannot produce at least `minChapters` (default 3) valid chapters, falls back
+ *   to exact clickable description timestamps (`formatYoutubeTimestamps`) and marks
+ *   `validYoutubeChapters: false, fallbackUsed: true` so the UI can explain why.
+ */
+export function formatYoutubeChapters(
+  appearances: readonly CardAppearance[],
+  opts?: {
+    readonly minGapSec?: number;
+    readonly minChapters?: number;
+    readonly openingWindowSec?: number;
+    readonly maxNamesPerChapter?: number;
+    readonly durationSec?: number;
+  },
+): YoutubeChaptersResult {
+  if (appearances.length === 0) {
+    return { text: "", lineCount: 0, chapterCount: 0, validYoutubeChapters: false, fallbackUsed: false };
+  }
+  const minGapSec = Math.max(1, Math.floor(opts?.minGapSec ?? YOUTUBE_MIN_CHAPTER_GAP_SEC));
+  const minChapters = Math.max(1, Math.floor(opts?.minChapters ?? YOUTUBE_MIN_CHAPTER_COUNT));
+  const openingWindowSec = opts?.openingWindowSec ?? OPENING_BOARD_WINDOW_SEC;
+  const maxNames = Math.max(1, Math.floor(opts?.maxNamesPerChapter ?? 3));
+
+  const finiteAppearances = appearances.filter((a) => Number.isFinite(a.tFirstSec));
+  const rows = groupTimelineEntries(finiteAppearances, openingWindowSec);
+  if (rows.length === 0) {
+    return { text: "", lineCount: 0, chapterCount: 0, validYoutubeChapters: false, fallbackUsed: false };
+  }
+
+  interface ChapterBucket {
+    readonly startSec: number;
+    readonly isOpening: boolean;
+    readonly names: string[];
+    readonly seenLower: Set<string>;
+  }
+
+  const pushUniqueName = (bucket: ChapterBucket, rawName: string): void => {
+    const clean = sanitizeExportName(rawName, "");
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (bucket.seenLower.has(key)) return;
+    bucket.seenLower.add(key);
+    bucket.names.push(clean);
+  };
+
+  const buckets: ChapterBucket[] = [];
+  for (const row of rows) {
+    if (row.kind === "opening") {
+      const openingBucket: ChapterBucket = {
+        startSec: 0,
+        isOpening: true,
+        names: [],
+        seenLower: new Set<string>(),
+      };
+      for (const app of row.appearances) {
+        pushUniqueName(openingBucket, sanitizeExportName(app.name, app.cardId));
+      }
+      if (openingBucket.names.length > 0) {
+        buckets.push(openingBucket);
+      }
+      continue;
+    }
+
+    if (!Number.isFinite(row.tSec)) continue;
+    const sec = Math.max(0, Math.floor(row.tSec));
+    const label = sanitizeExportName(row.appearance.name, row.appearance.cardId);
+    if (!label) continue;
+
+    if (buckets.length === 0) {
+      if (sec >= minGapSec) {
+        buckets.push({
+          startSec: 0,
+          isOpening: false,
+          names: ["Match start"],
+          seenLower: new Set<string>(["match start"]),
+        });
+        const nextBucket: ChapterBucket = {
+          startSec: sec,
+          isOpening: false,
+          names: [],
+          seenLower: new Set<string>(),
+        };
+        pushUniqueName(nextBucket, label);
+        buckets.push(nextBucket);
+      } else {
+        const startBucket: ChapterBucket = {
+          startSec: 0,
+          isOpening: false,
+          names: [],
+          seenLower: new Set<string>(),
+        };
+        pushUniqueName(startBucket, label);
+        buckets.push(startBucket);
+      }
+      continue;
+    }
+
+    const last = buckets[buckets.length - 1]!;
+    if (sec - last.startSec < minGapSec) {
+      pushUniqueName(last, label);
+    } else {
+      const nextBucket: ChapterBucket = {
+        startSec: sec,
+        isOpening: false,
+        names: [],
+        seenLower: new Set<string>(),
+      };
+      pushUniqueName(nextBucket, label);
+      buckets.push(nextBucket);
+    }
+  }
+
+  // Fold any trailing chapter shorter than minGapSec before video end into the previous chapter
+  // so YouTube does not reject the entire chapter list for a short final segment.
+  const durationSec = opts?.durationSec;
+  if (typeof durationSec === "number" && Number.isFinite(durationSec) && durationSec > 0) {
+    while (buckets.length >= 2) {
+      const tail = buckets[buckets.length - 1]!;
+      if (durationSec - tail.startSec >= minGapSec) break;
+      buckets.pop();
+      const prev = buckets[buckets.length - 1]!;
+      for (const name of tail.names) {
+        pushUniqueName(prev, name);
+      }
+    }
+  }
+
+  const chapterLines = buckets
+    .filter((bucket) => bucket.names.length > 0)
+    .map((bucket) => {
+      const stamp = formatShortTime(bucket.startSec);
+      const shown = bucket.names.slice(0, maxNames).join(", ");
+      const extra = bucket.names.length > maxNames ? ` (+${bucket.names.length - maxNames} more)` : "";
+      const prefix = bucket.isOpening ? "Opening board: " : "";
+      return `${stamp} ${prefix}${shown}${extra}`.trimEnd();
+    });
+
+  if (chapterLines.length >= minChapters) {
+    return {
+      text: chapterLines.join("\n"),
+      lineCount: chapterLines.length,
+      chapterCount: chapterLines.length,
+      validYoutubeChapters: true,
+      fallbackUsed: false,
+    };
+  }
+
+  const fallbackText = formatYoutubeTimestamps(finiteAppearances, openingWindowSec);
+  const fallbackCount = fallbackText ? fallbackText.split("\n").length : 0;
+  return {
+    text: fallbackText,
+    lineCount: fallbackCount,
+    chapterCount: chapterLines.length,
+    validYoutubeChapters: false,
+    fallbackUsed: true,
+  };
+}
+
+/**
+ * Format recognized unique cards as a clean plain-text decklist (`1 <Card Name>`) sorted
+ * alphabetically so creators and players can paste straight into Discord, YouTube, or deckbuilders.
+ */
+export function formatPlainDecklistText(appearances: readonly CardAppearance[]): string {
+  const entries = groupDecklistEntries(appearances);
+  if (entries.length === 0) return "";
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const entry of entries) {
+    const clean = sanitizeExportName(entry.name, entry.cardId);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    names.push(clean);
+  }
+  names.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+  return names.map((name) => `1 ${name}`).join("\n");
+}
+
+export interface FastScanPlan {
+  readonly durationSec: number;
+  readonly stepSec: number;
+  readonly timestamps: readonly number[];
+  readonly totalFrames: number;
+  readonly truncated: boolean;
+}
+
+/**
+ * Plan deterministic offline seek timestamps for scanning a local video faster than real time.
+ * Keeps step spacing <= 3 s so every frame stays inside BoardGraph's discontinuity & disappear
+ * windows while scanning a 10-minute match in ~300 frames (~1 min on WebGPU).
+ */
+export function computeFastScanPlan(
+  durationSec: number,
+  opts?: { readonly maxFrames?: number },
+): FastScanPlan | null {
+  if (!Number.isFinite(durationSec) || durationSec < 0.5) return null;
+  const maxFrames = Math.max(1, Math.floor(opts?.maxFrames ?? MAX_FAST_SCAN_FRAMES));
+  const stepSec = durationSec <= 120 ? 1.0 : durationSec <= 1200 ? 2.0 : 3.0;
+  const stopSec = Math.max(0, durationSec - 0.1);
+
+  const timestamps: number[] = [];
+  let truncated = false;
+  for (let i = 0; ; i += 1) {
+    const t = Number((i * stepSec).toFixed(3));
+    if (i > 0 && t > stopSec) break;
+    if (timestamps.length >= maxFrames) {
+      truncated = true;
+      break;
+    }
+    timestamps.push(Math.min(t, stopSec));
+  }
+  return {
+    durationSec,
+    stepSec,
+    timestamps,
+    totalFrames: timestamps.length,
+    truncated,
+  };
+}
+
+export interface FastScanProgressView {
+  readonly pct: number;
+  readonly speedLabel: string | null;
+  readonly etaLabel: string | null;
+  readonly statusLine: string;
+}
+
+/** Format human-readable progress, speed multiplier, and ETA while fast-scanning a video. */
+export function formatFastScanProgress(input: {
+  readonly doneFrames: number;
+  readonly totalFrames: number;
+  readonly currentSec: number;
+  readonly durationSec: number;
+  readonly uniqueCards: number;
+  readonly elapsedMs: number;
+}): FastScanProgressView {
+  const total = Math.max(1, Math.floor(input.totalFrames));
+  const done = Math.max(0, Math.min(total, Math.floor(input.doneFrames)));
+  const pct = Math.max(0, Math.min(100, Math.round((done / total) * 100)));
+  const curText = formatShortTime(input.currentSec);
+  const durText = formatShortTime(input.durationSec);
+  const cardsText = `${input.uniqueCards} card${input.uniqueCards === 1 ? "" : "s"}`;
+
+  let speedLabel: string | null = null;
+  let etaLabel: string | null = null;
+  if (done >= 2 && Number.isFinite(input.elapsedMs) && input.elapsedMs >= 250) {
+    const elapsedSec = input.elapsedMs / 1000;
+    const speed = input.currentSec > 0 ? input.currentSec / elapsedSec : 0;
+    if (speed >= 0.1 && Number.isFinite(speed)) {
+      speedLabel = `${speed.toFixed(1)}×`;
+    }
+    const remainingFrames = Math.max(0, total - done);
+    if (remainingFrames > 0) {
+      const secLeft = Math.max(1, Math.round((elapsedSec / done) * remainingFrames));
+      etaLabel = secLeft >= 60 ? `~${Math.floor(secLeft / 60)}m ${secLeft % 60}s left` : `~${secLeft}s left`;
+    }
+  }
+
+  const parts = [`Scanning ${curText} / ${durText}`, cardsText];
+  if (speedLabel) parts.push(speedLabel);
+  if (etaLabel) parts.push(etaLabel);
+  return {
+    pct,
+    speedLabel,
+    etaLabel,
+    statusLine: parts.join(" · "),
+  };
 }
 
 export type CardCorrection =

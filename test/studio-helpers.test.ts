@@ -20,6 +20,7 @@ import {
   buildHostingCommandSnippets,
   type CardCorrection,
   collectPackExternalIdKeys,
+  computeFastScanPlan,
   computeRecordedPlayByPlay,
   correctedDisplayKeys,
   createCappedAbortableFetch,
@@ -31,10 +32,13 @@ import {
   findReplayFrameAtTime,
   formatBytes,
   formatCardListText,
+  formatFastScanProgress,
+  formatPlainDecklistText,
   formatPlayByPlayRows,
   formatShortTime,
   formatTableEventsJsonl,
   formatTimestamp,
+  formatYoutubeChapters,
   formatYoutubeTimestamps,
   groupDecklistEntries,
   groupTimelineEntries,
@@ -2047,6 +2051,246 @@ describe("studio-helpers", () => {
       expect(suggestOut.layoutSuggestion?.layout).toBe("2p_lr");
       // Covered Card only appeared fully under a hand on frame 0 so BoardGraph must not confirm it.
       expect(suggestOut.events.some((e) => e.payload.cardId === "L-COV")).toBe(false);
+    });
+  });
+
+  describe("creator VOD fast scan and export helpers", () => {
+    const mkApp = (cardId: string, name: string | null, tFirstSec: number, sightings = 3) => ({
+      cardId,
+      name,
+      tFirstSec,
+      tLastSec: tFirstSec + 2,
+      sightings,
+      bestScore: 0.9,
+      box: { x: 0.1, y: 0.1, width: 0.2, height: 0.2 },
+      boxes: [{ tSec: tFirstSec, box: { x: 0.1, y: 0.1, width: 0.2, height: 0.2 }, score: 0.9 }],
+      active: false,
+    });
+
+    it("enforces YouTube's 0:00 start and >=10s chapter spacing and merges nearby cards", () => {
+      const apps = [
+        mkApp("C-1", "Calm Rune", 0.1),
+        mkApp("C-2", "Mind Rune", 0.4),
+        mkApp("C-3", "Seal of Insight", 4.2), // < 10s from 0:00 -> folds into opening chapter
+        mkApp("C-4", "Progress Day", 11.4), // >= 10s -> starts 0:11 chapter
+        mkApp("C-5", "Treasure Hoard", 15.8), // < 10s from 0:11 -> folds into 0:11 chapter
+        mkApp("C-6", "Ornn, Fire Below the Mountain", 25.0), // >= 10s from 0:11 -> starts 0:25 chapter
+        mkApp("C-7", "Jayce, Brilliant Inventor", 28.1), // folds into 0:25
+        mkApp("C-8", "Patched Porobot", 29.0), // folds into 0:25
+        mkApp("C-9", "Scuttle Crab", 31.2), // 4th card in 0:25 chapter -> (+1 more)
+      ];
+      const res = formatYoutubeChapters(apps);
+      expect(res.validYoutubeChapters).toBe(true);
+      expect(res.fallbackUsed).toBe(false);
+      expect(res.chapterCount).toBe(3);
+      expect(res.lineCount).toBe(3);
+      const lines = res.text.split("\n");
+      expect(lines[0]).toBe("0:00 Opening board: Calm Rune, Mind Rune, Seal of Insight");
+      expect(lines[1]).toBe("0:11 Progress Day, Treasure Hoard");
+      expect(lines[2]).toBe("0:25 Ornn, Fire Below the Mountain, Jayce, Brilliant Inventor, Patched Porobot (+1 more)");
+    });
+
+    it("enforces exact 10s chapter boundaries, deduplicates post-sanitization, ignores NaN, and folds short trailing chapters", () => {
+      // Exact 10s boundary for first card AND exact 10s gap between chapters must start new chapters.
+      const exactBoundary = [
+        mkApp("C-1", "First Ten", 10.0),
+        mkApp("C-2", "Second Twenty", 20.0),
+      ];
+      const exactRes = formatYoutubeChapters(exactBoundary, { durationSec: 30 });
+      expect(exactRes.validYoutubeChapters).toBe(true);
+      expect(exactRes.text).toBe("0:00 Match start\n0:10 First Ten\n0:20 Second Twenty");
+
+      // Post-sanitization duplicates inside one chapter collapse to one name; NaN timestamps are skipped.
+      const dupAndNan = [
+        mkApp("C-1", "Seal of Insight", 0.1),
+        mkApp("C-2", "Seal of\u202E Insight", 4.0),
+        mkApp("C-3", "   ", 10.0), // falls back to cardId C-3
+        mkApp("C-4", "Bad Time", Number.NaN),
+        mkApp("C-5", "Third Chapter", 20.0),
+      ];
+      const dupRes = formatYoutubeChapters(dupAndNan);
+      expect(dupRes.validYoutubeChapters).toBe(true);
+      expect(dupRes.text).toBe("0:00 Seal of Insight\n0:10 C-3\n0:20 Third Chapter");
+
+      // Trailing chapter < 10s before durationSec folds into the previous chapter.
+      const shortTail = formatYoutubeChapters(
+        [
+          mkApp("C-1", "Alpha", 0.2),
+          mkApp("C-2", "Beta", 10.0),
+          mkApp("C-3", "Gamma", 20.0),
+          mkApp("C-4", "Late Card", 32.0),
+        ],
+        { durationSec: 36 },
+      );
+      expect(shortTail.validYoutubeChapters).toBe(true);
+      expect(shortTail.chapterCount).toBe(3);
+      expect(shortTail.text).toBe("0:00 Alpha\n0:10 Beta\n0:20 Gamma, Late Card");
+
+      // Fallback on short clip also strips control/bidi characters.
+      const shortDirty = formatYoutubeChapters([
+        mkApp("C-1", "Dirty\u202E\nName", 0.2),
+        mkApp("C-2", "Other", 2.0),
+      ]);
+      expect(shortDirty.fallbackUsed).toBe(true);
+      expect(shortDirty.text).toBe("0:00 Dirty Name\n0:02 Other");
+    });
+
+    it("prepends 0:00 Match start when the first card appears at or after 10s", () => {
+      const apps = [
+        mkApp("C-1", "Lightning Bolt", 12.2),
+        mkApp("C-2", "Sol Ring", 26.8),
+      ];
+      const res = formatYoutubeChapters(apps);
+      expect(res.validYoutubeChapters).toBe(true);
+      expect(res.chapterCount).toBe(3);
+      expect(res.text).toBe("0:00 Match start\n0:12 Lightning Bolt\n0:26 Sol Ring");
+    });
+
+    it("falls back to clickable description timestamps on short clips with <3 10s-spaced chapters", () => {
+      const shortClipApps = [
+        mkApp("C-1", "Jayce, Brilliant Inventor", 0.2),
+        mkApp("C-2", "Mind Rune", 0.4),
+        mkApp("C-3", "Forgotten Monument", 1.5),
+        mkApp("C-4", "Progress Day", 6.2),
+      ];
+      const res = formatYoutubeChapters(shortClipApps);
+      expect(res.validYoutubeChapters).toBe(false);
+      expect(res.fallbackUsed).toBe(true);
+      expect(res.chapterCount).toBe(1);
+      expect(res.text).toBe(formatYoutubeTimestamps(shortClipApps));
+      expect(res.lineCount).toBe(3);
+    });
+
+    it("handles empty appearances and strips control/bidi characters in chapter titles", () => {
+      expect(formatYoutubeChapters([])).toEqual({
+        text: "",
+        lineCount: 0,
+        chapterCount: 0,
+        validYoutubeChapters: false,
+        fallbackUsed: false,
+      });
+      const dirty = [
+        mkApp("C-1", "Alpha\u202E\nCard", 0.2),
+        mkApp("C-2", "Beta\x00Card", 12.0),
+        mkApp("C-3", "Gamma Card", 24.0),
+      ];
+      const res = formatYoutubeChapters(dirty);
+      expect(res.validYoutubeChapters).toBe(true);
+      expect(res.text).toBe("0:00 Alpha Card\n0:12 BetaCard\n0:24 Gamma Card");
+    });
+
+    it("formats plain-text decklist deduplicated by card name (including post-sanitization) and sorted alphabetically", () => {
+      const apps = [
+        mkApp("OGN-120", "Seal of Insight", 1.0, 2),
+        mkApp("OGN-120A", "Seal of\u202E Insight", 5.0, 4),
+        mkApp("VEN-068A", "Jayce, Brilliant Inventor", 0.2, 6),
+        mkApp("OGN-042", "Calm\u202ERune\n", 0.4, 3),
+      ];
+      expect(formatPlainDecklistText(apps)).toBe(
+        "1 CalmRune\n1 Jayce, Brilliant Inventor\n1 Seal of Insight",
+      );
+      expect(formatPlainDecklistText([])).toBe("");
+    });
+
+    it("computes adaptive fast-scan plans and respects exact tier boundaries, frame caps, and invalid durations", () => {
+      expect(computeFastScanPlan(0)).toBeNull();
+      expect(computeFastScanPlan(0.49)).toBeNull();
+      expect(computeFastScanPlan(Number.NaN)).toBeNull();
+      expect(computeFastScanPlan(Number.POSITIVE_INFINITY)).toBeNull();
+
+      // Exact boundary tiers: 0.5s, 120s (still 1.0s), 1200s (still 2.0s), >1200s (3.0s).
+      const minPlan = computeFastScanPlan(0.5);
+      expect(minPlan).not.toBeNull();
+      expect(minPlan!.stepSec).toBe(1.0);
+      expect(minPlan!.totalFrames).toBe(1);
+      expect(computeFastScanPlan(120)!.stepSec).toBe(1.0);
+      expect(computeFastScanPlan(120.1)!.stepSec).toBe(2.0);
+      expect(computeFastScanPlan(1200)!.stepSec).toBe(2.0);
+      expect(computeFastScanPlan(1200.1)!.stepSec).toBe(3.0);
+
+      const shortPlan = computeFastScanPlan(30);
+      expect(shortPlan).not.toBeNull();
+      expect(shortPlan!.stepSec).toBe(1.0);
+      expect(shortPlan!.timestamps[0]).toBe(0);
+      expect(shortPlan!.timestamps[shortPlan!.timestamps.length - 1]).toBeLessThanOrEqual(29.9);
+      expect(shortPlan!.totalFrames).toBe(30);
+      expect(shortPlan!.truncated).toBe(false);
+
+      const tenMinPlan = computeFastScanPlan(600);
+      expect(tenMinPlan!.stepSec).toBe(2.0);
+      expect(tenMinPlan!.totalFrames).toBe(300);
+      expect(tenMinPlan!.truncated).toBe(false);
+
+      const fortyMinPlan = computeFastScanPlan(2400);
+      expect(fortyMinPlan!.stepSec).toBe(3.0);
+      expect(fortyMinPlan!.totalFrames).toBe(800);
+      expect(fortyMinPlan!.truncated).toBe(false);
+
+      const cappedPlan = computeFastScanPlan(2400, { maxFrames: 50 });
+      expect(cappedPlan!.totalFrames).toBe(50);
+      expect(cappedPlan!.truncated).toBe(true);
+    });
+
+    it("formats fast-scan progress with speed multiplier and ETA safely", () => {
+      const start = formatFastScanProgress({
+        doneFrames: 0,
+        totalFrames: 300,
+        currentSec: 0,
+        durationSec: 600,
+        uniqueCards: 0,
+        elapsedMs: 0,
+      });
+      expect(start.pct).toBe(0);
+      expect(start.speedLabel).toBeNull();
+      expect(start.etaLabel).toBeNull();
+      expect(start.statusLine).toBe("Scanning 0:00 / 10:00 · 0 cards");
+
+      // Single frame or elapsedMs < 250 suppresses noisy early speed/ETA estimates.
+      const singleFrame = formatFastScanProgress({
+        doneFrames: 1,
+        totalFrames: 300,
+        currentSec: 2,
+        durationSec: 600,
+        uniqueCards: 2,
+        elapsedMs: 500,
+      });
+      expect(singleFrame.speedLabel).toBeNull();
+      expect(singleFrame.etaLabel).toBeNull();
+
+      const tooFast = formatFastScanProgress({
+        doneFrames: 2,
+        totalFrames: 300,
+        currentSec: 4,
+        durationSec: 600,
+        uniqueCards: 2,
+        elapsedMs: 249,
+      });
+      expect(tooFast.speedLabel).toBeNull();
+      expect(tooFast.etaLabel).toBeNull();
+
+      const mid = formatFastScanProgress({
+        doneFrames: 150,
+        totalFrames: 300,
+        currentSec: 300,
+        durationSec: 600,
+        uniqueCards: 18,
+        elapsedMs: 40000,
+      });
+      expect(mid.pct).toBe(50);
+      expect(mid.speedLabel).toBe("7.5×");
+      expect(mid.etaLabel).toBe("~40s left");
+      expect(mid.statusLine).toBe("Scanning 5:00 / 10:00 · 18 cards · 7.5× · ~40s left");
+
+      const longEta = formatFastScanProgress({
+        doneFrames: 10,
+        totalFrames: 300,
+        currentSec: 20,
+        durationSec: 600,
+        uniqueCards: 1,
+        elapsedMs: 5000,
+      });
+      expect(longEta.etaLabel).toBe("~2m 25s left");
+      expect(longEta.statusLine).toContain("1 card ·");
     });
   });
 });

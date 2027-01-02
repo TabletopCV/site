@@ -233,6 +233,18 @@
               </label>
             </div>
 
+            <!-- Fast Offline Clip Scanner Bar (uploaded / local videos with known duration) -->
+            <div class="studio-fast-scan" id="stage-fast-scan" hidden>
+              <div class="studio-fast-scan-row">
+                <button type="button" class="btn primary studio-btn-sm studio-scan-btn" id="btn-fast-scan">
+                  <svg class="studio-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3 4 14h7l-1 7 9-11h-7z"/></svg>
+                  <span id="btn-fast-scan-label">Scan full clip</span>
+                </button>
+                <span class="studio-fast-scan-status" id="fast-scan-status"></span>
+              </div>
+              <progress id="fast-scan-progress" class="studio-scan-progress" value="0" max="100" aria-label="Clip scan progress" hidden></progress>
+            </div>
+
             <!-- Caption & Live Re-Run / Reset Link -->
             <div class="studio-caption" id="stage-caption" hidden>
               <span class="studio-caption-text" id="stage-caption-text"></span>
@@ -367,12 +379,17 @@
 
               <!-- Pinned Export Footer -->
               <div class="studio-export-footer">
+                <div class="studio-export-ts-mode" id="export-ts-mode-wrap" role="group" aria-label="Timestamp export format" hidden>
+                  <button type="button" class="studio-tl-mode-btn" id="btn-ts-chapters" aria-pressed="true">YouTube chapters (10s+)</button>
+                  <button type="button" class="studio-tl-mode-btn" id="btn-ts-index" aria-pressed="false">Card index (all)</button>
+                </div>
                 <div class="studio-export-primary-wrap">
                   <button type="button" class="btn primary studio-export-primary" id="btn-copy-primary" disabled>
                     <svg class="studio-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>
-                    <span id="btn-copy-primary-label">Copy YouTube timestamps</span>
+                    <span id="btn-copy-primary-label">Copy YouTube chapters</span>
                   </button>
                 </div>
+                <p class="studio-export-hint" id="export-hint" hidden>Paste into your YouTube description or pinned comment.</p>
                 <div class="studio-export-links">
                   <button type="button" class="studio-link-btn" id="btn-export-csv" disabled>Download decklist CSV</button>
                   <button type="button" class="studio-link-btn" id="btn-export-json" disabled>Download replay JSON</button>
@@ -389,16 +406,16 @@
               <h2>What you get</h2>
               <dl class="studio-wyg-list">
                 <div>
-                  <dt>Timeline</dt>
-                  <dd>When each card appears, moves, taps, or leaves the table. Click any timestamp to jump there, or fix a misread card in one click.</dd>
+                  <dt>Fast full-clip scan &amp; timeline</dt>
+                  <dd>Scan recorded match clips faster than real time on your device. Jump to any card sighting, or fix a misread card in one click.</dd>
                 </div>
                 <div>
-                  <dt>Decklist</dt>
-                  <dd>Every unique card seen in the match, with set IDs and frame counts.</dd>
+                  <dt>Copyable decklist</dt>
+                  <dd>Every unique card seen in the match as plain text (ready for Discord, YouTube, or deckbuilders) or CSV.</dd>
                 </div>
                 <div>
-                  <dt>To take with you</dt>
-                  <dd>YouTube timestamps, a decklist CSV, and a replay file.</dd>
+                  <dt>Creator &amp; developer exports</dt>
+                  <dd>YouTube chapters (10s+ spacing), full card jump timestamps, replay JSON, and play-by-play JSONL.</dd>
                 </div>
               </dl>
               <p class="studio-wyg-foot">A photo gives you the card list. A clip or webcam adds the timeline.</p>

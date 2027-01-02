@@ -1313,7 +1313,10 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(studioHtml).toContain("Timeline");
     expect(studioHtml).toContain("Decklist");
     expect(studioHtml).toContain("On screen");
-    expect(studioHtml).toContain("Copy YouTube timestamps");
+    expect(studioHtml).toContain("Copy YouTube chapters");
+    expect(studioHtml).toContain("YouTube chapters (10s+)");
+    expect(studioHtml).toContain("Card index (all)");
+    expect(studioHtml).toContain("Scan full clip");
     expect(studioHtml).toContain("Download decklist CSV");
     expect(studioHtml).toContain("Download replay JSON");
     expect(studioHtml).toContain("Import CSV card list");
