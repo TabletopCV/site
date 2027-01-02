@@ -1952,8 +1952,8 @@ describe("studio-helpers", () => {
       expect(lrRows[2]!.subtitle).toContain("Seat A");
       expect(lrRows[2]!.subtitle).toContain("from hand");
 
-      // Suspect HUD overlays must never be assigned a seat in UI rows.
-      const hudRows = formatPlayByPlayRows(
+      // Suspect HUD overlays must never be assigned a seat, and explicit payload.seat overrides inferred seat.
+      const hudAndExplicitRows = formatPlayByPlayRows(
         [
           {
             schemaVersion: 2,
@@ -1971,11 +1971,82 @@ describe("studio-helpers", () => {
               suspectOverlay: true,
             },
           },
+          {
+            schemaVersion: 2,
+            sessionId: "sample-hud",
+            epoch: 1,
+            seq: 3,
+            frame: 0,
+            tMs: 40,
+            kind: "card.entered",
+            payload: {
+              cardId: "OGN-089",
+              name: "Mind Rune",
+              center: [0.2, 0.5],
+              seat: "B",
+            },
+          },
         ],
         new Map(),
         "2p_lr",
       );
-      expect(hudRows[0]!.subtitle).toBe("Entered table");
+      expect(hudAndExplicitRows[0]!.subtitle).toBe("Entered table");
+      expect(hudAndExplicitRows[1]!.subtitle).toBe("Seat B");
+
+      // Hand pixel boxes forwarded into BoardGraph defer confirming a newly covered card until uncovered,
+      // and clear left/right card orientations produce a real 2p_lr layoutSuggestion when layout is unset.
+      const lrCard = (cx: number, cy: number, side: "left" | "right", id: string, name: string) => {
+        // 90 deg (top edge along right, facing right -> Seat A) vs -90 deg (top edge along left, facing left -> Seat B)
+        const hw = 0.045;
+        const hh = 0.055;
+        const quad =
+          side === "left"
+            ? ([
+                [cx + hw, cy - hh],
+                [cx + hw, cy + hh],
+                [cx - hw, cy + hh],
+                [cx - hw, cy - hh],
+              ] as const)
+            : ([
+                [cx - hw, cy + hh],
+                [cx - hw, cy - hh],
+                [cx + hw, cy - hh],
+                [cx + hw, cy + hh],
+              ] as const);
+        return { quad, state: "lock" as const, cardId: id, name, confidencePct: 92, tiltDeg: 0 };
+      };
+      const baseSix = [
+        lrCard(0.18, 0.2, "left", "L-1", "Left One"),
+        lrCard(0.18, 0.5, "left", "L-2", "Left Two"),
+        lrCard(0.18, 0.8, "left", "L-3", "Left Three"),
+        lrCard(0.82, 0.2, "right", "R-1", "Right One"),
+        lrCard(0.82, 0.5, "right", "R-2", "Right Two"),
+        lrCard(0.82, 0.8, "right", "R-3", "Right Three"),
+      ];
+      const coveredCard = lrCard(0.35, 0.5, "left", "L-COV", "Covered Card");
+      const suggestReplay = {
+        ...replay,
+        frames: [
+          {
+            t: 0.0,
+            boxes: [...baseSix, coveredCard],
+            hands: [
+              [
+                [0.29, 0.42],
+                [0.41, 0.42],
+                [0.41, 0.58],
+                [0.29, 0.58],
+              ] as const,
+            ],
+          },
+          { t: 0.5, boxes: baseSix, hands: [] },
+          { t: 1.0, boxes: baseSix, hands: [] },
+        ],
+      };
+      const suggestOut = computeRecordedPlayByPlay(suggestReplay, "unset");
+      expect(suggestOut.layoutSuggestion?.layout).toBe("2p_lr");
+      // Covered Card only appeared fully under a hand on frame 0 so BoardGraph must not confirm it.
+      expect(suggestOut.events.some((e) => e.payload.cardId === "L-COV")).toBe(false);
     });
   });
 });

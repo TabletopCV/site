@@ -1072,11 +1072,21 @@ async function run() {
                     tableLayout: "unset",
                     newTableEvents: this.__sentTableInit ? [] : ((this.__sentTableInit = true), [
                       { schemaVersion: 2, sessionId: "studio-mock-1", epoch: 1, seq: 1, frame: 0, tMs: 0, kind: "table.layout", payload: { layout: { layout: "unset" } } },
-                      { schemaVersion: 2, sessionId: "studio-mock-1", epoch: 1, seq: 2, frame: 1, tMs: 1500, kind: "card.entered", payload: { instanceId: "1:1", cardId: "CARD-1", name: "Card One", identity: "Card One", seat: null } },
+                      { schemaVersion: 2, sessionId: "studio-mock-1", epoch: 1, seq: 2, frame: 1, tMs: 1500, kind: "card.entered", payload: { instanceId: "1:1", cardId: "CARD-1", name: "Card One", identity: "Card One", center: [0.22, 0.4], seat: null } },
                     ]),
                     layoutSuggestion: null,
                   } }), 15);
                 } else if (msg.type === "setTableLayout") {
+                  if (window.__failNextSetTableLayout) {
+                    window.__failNextSetTableLayout = false;
+                    setTimeout(() => this.emit("message", { data: {
+                      type: "error",
+                      requestId: msg.requestId,
+                      sessionToken: msg.sessionToken,
+                      message: "Simulated seat layout error",
+                    } }), 10);
+                    return;
+                  }
                   setTimeout(() => this.emit("message", { data: {
                     type: "tableLayoutResult",
                     requestId: msg.requestId,
@@ -1325,6 +1335,26 @@ async function run() {
         "second undo reverts import back to original detections",
         5_000,
       );
+
+      // Failed live setTableLayout must roll back optimistic Play-by-Play seat labels along with the dropdown.
+      await regEval(`(() => {
+        document.getElementById("btn-timeline-playbyplay").click();
+        window.__failNextSetTableLayout = true;
+        const sel = document.getElementById("table-layout-select");
+        sel.value = "2p_lr";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await waitFor(
+        () => regEval(`document.getElementById("table-layout-select").value === "unset" && !document.getElementById("analyze-error").hidden`),
+        "failed live setTableLayout rolls back dropdown and shows error",
+        5_000,
+      );
+      const rolledBackPbp = await regEval(`document.getElementById("playbyplay-list").textContent || ""`);
+      assert(
+        !rolledBackPbp.includes("Seat A"),
+        `Play-by-Play rows kept stale optimistic Seat A after setTableLayout rollback: ${JSON.stringify(rolledBackPbp)}`,
+      );
+      await regEval(`document.getElementById("btn-timeline-appearances").click()`);
 
       // Pause/play via custom transport button works cleanly.
       await regEval(`document.getElementById("btn-play-pause").click()`);

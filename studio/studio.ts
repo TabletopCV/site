@@ -2350,9 +2350,7 @@ function reapplyCardCorrections(opts?: {
   if (rawTableEvents.length > 0) {
     renderPlayByPlay();
   }
-  if (lastRawAppearances.length === 0 && rawTableEvents.length === 0) {
-    updateExportButtonState();
-  }
+  updateExportButtonState();
 
   // Refresh selected card strip cleanly.
   if (opts?.dismissed) {
@@ -2928,7 +2926,7 @@ function applyTableLayoutSelection(nextLayout: StudioTableLayout): void {
   if (mediaMode === "recorded-clip" && activeRecordedReplay) {
     const computed = computeRecordedPlayByPlay(activeRecordedReplay, nextLayout);
     activeTableSessionId = computed.sessionId;
-    rawTableEvents = computed.events;
+    rawTableEvents = appendBoundedTableEvents([], computed.events, MAX_STUDIO_TABLE_EVENTS);
     activeLayoutSuggestion = nextLayout === "unset" ? computed.layoutSuggestion : null;
     lastPlayByPlaySignature = "";
     renderPlayByPlay();
@@ -2961,6 +2959,7 @@ function applyTableLayoutSelection(nextLayout: StudioTableLayout): void {
       selectedTableLayout = prevLayout;
       tableLayoutSelect.value = prevLayout;
       renderLayoutSuggestionBar();
+      renderPlayByPlay();
       const msg = err instanceof Error ? err.message : "Could not update table seat layout.";
       showError(analyzeError, msg);
       announce(msg);
@@ -3731,7 +3730,7 @@ async function openRecordedSampleClip(key: RemoteGameKey): Promise<"opened" | "s
   renderTimeline(replay.appearances);
   const recordedPbp = computeRecordedPlayByPlay(replay, selectedTableLayout);
   activeTableSessionId = recordedPbp.sessionId;
-  rawTableEvents = recordedPbp.events;
+  rawTableEvents = appendBoundedTableEvents([], recordedPbp.events, MAX_STUDIO_TABLE_EVENTS);
   activeLayoutSuggestion = selectedTableLayout === "unset" ? recordedPbp.layoutSuggestion : null;
   lastPlayByPlaySignature = "";
   renderPlayByPlay();
