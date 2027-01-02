@@ -1,0 +1,17 @@
+{
+  "bucket": "tabletopcv-deploy-assets",
+  "objects": {
+    "media": {
+      "key": "v1/site-media.tar.gz",
+      "sha256": "0a98cd7bd577f1b5033daa804c951bd7fa0df98884370a41dfd6b4da6966b4ba"
+    },
+    "toy": {
+      "key": "v1/toy.tar.gz",
+      "sha256": "27ab82bdc662c9aee6e8d12e6ea2369417f30fe130db2f1873b6da68041b835a"
+    },
+    "toyPack": {
+      "key": "v1/toy-pack.tar.gz",
+      "sha256": "60cfcbaf838f9f22ba25da563e81232eaa269f4dbea0f4be67034dbbb32c579b"
+    }
+  }
+}
