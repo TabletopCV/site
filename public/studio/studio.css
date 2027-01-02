@@ -767,6 +767,88 @@
   accent-color: var(--link);
 }
 
+/* Fast Offline Clip Scanner Bar */
+.studio-fast-scan {
+  margin-top: 8px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.studio-fast-scan[hidden] {
+  display: none;
+}
+
+.studio-fast-scan-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.studio-scan-btn {
+  flex: none;
+  gap: 6px;
+}
+
+.studio-scan-btn[data-scanning="true"] {
+  background: transparent;
+  color: var(--fg);
+  border-color: var(--hold);
+}
+
+.studio-scan-btn[data-scanning="true"]:hover {
+  border-color: var(--hold);
+  color: var(--hold);
+}
+
+.studio-fast-scan-status {
+  flex: 1 1 200px;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--fg-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.studio-scan-progress {
+  --progress-bar-radius: 999px;
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  display: block;
+  width: 100%;
+  height: 6px;
+  border-radius: var(--progress-bar-radius);
+  background: var(--studio-seg-bg);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+}
+
+.studio-scan-progress[hidden] {
+  display: none;
+}
+
+.studio-scan-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.studio-scan-progress::-webkit-progress-value {
+  background: var(--rot);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 160ms linear;
+}
+
+.studio-scan-progress::-moz-progress-bar {
+  background: var(--rot);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 160ms linear;
+}
+
 .studio-caption {
   display: flex;
   flex-wrap: wrap;
@@ -1561,10 +1643,42 @@
   flex: none;
   border-top: 1px solid var(--border-subtle);
   background: var(--bg-card);
-  padding: 12px 12px 10px;
+  padding: 10px 12px 10px;
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.studio-export-ts-mode {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--studio-seg-bg);
+}
+
+.studio-export-ts-mode[hidden] {
+  display: none;
+}
+
+.studio-export-ts-mode .studio-tl-mode-btn {
+  justify-content: center;
+  min-height: 28px;
+  padding: 0 6px;
+  font-size: 0.71875rem;
+}
+
+.studio-export-hint {
+  margin: 0;
+  font-size: 0.71875rem;
+  line-height: 1.35;
+  color: var(--fg-3);
+}
+
+.studio-export-hint[hidden] {
+  display: none;
 }
 
 .studio-export-primary {

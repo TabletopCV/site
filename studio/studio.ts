@@ -24,6 +24,7 @@ import {
   type CardCatalogChoice,
   type CardCorrection,
   collectPackExternalIdKeys,
+  computeFastScanPlan,
   computeRecordedPlayByPlay,
   correctedDisplayKeys,
   csvCell,
@@ -33,10 +34,13 @@ import {
   findReplayFrameAtTime,
   formatBytes,
   formatCardListText,
+  formatFastScanProgress,
+  formatPlainDecklistText,
   formatPlayByPlayRows,
   formatShortTime,
   formatTableEventsJsonl,
   formatTimestamp,
+  formatYoutubeChapters,
   formatYoutubeTimestamps,
   type GenericCatalogCard,
   groupDecklistEntries,
@@ -260,6 +264,11 @@ const toggleAllBoxesAlt = byId<HTMLInputElement>("toggle-all-boxes-alt");
 const btnWebcamPause = byId<HTMLButtonElement>("btn-webcam-pause");
 const btnWebcamMirror = byId<HTMLButtonElement>("btn-webcam-mirror");
 const btnWebcamStop = byId<HTMLButtonElement>("btn-webcam-stop");
+const stageFastScan = byId<HTMLDivElement>("stage-fast-scan");
+const btnFastScan = byId<HTMLButtonElement>("btn-fast-scan");
+const btnFastScanLabel = byId<HTMLSpanElement>("btn-fast-scan-label");
+const fastScanStatus = byId<HTMLSpanElement>("fast-scan-status");
+const fastScanProgress = byId<HTMLProgressElement>("fast-scan-progress");
 const stageCaption = byId<HTMLDivElement>("stage-caption");
 const stageCaptionText = byId<HTMLSpanElement>("stage-caption-text");
 const btnRunLive = byId<HTMLButtonElement>("btn-run-live");
@@ -325,6 +334,10 @@ const btnBoostClear = byId<HTMLButtonElement>("btn-boost-clear");
 const decklistBoostStatus = byId<HTMLParagraphElement>("decklist-boost-status");
 const btnCopyPrimary = byId<HTMLButtonElement>("btn-copy-primary");
 const btnCopyPrimaryLabel = byId<HTMLSpanElement>("btn-copy-primary-label");
+const exportTsModeWrap = byId<HTMLDivElement>("export-ts-mode-wrap");
+const btnTsChapters = byId<HTMLButtonElement>("btn-ts-chapters");
+const btnTsIndex = byId<HTMLButtonElement>("btn-ts-index");
+const exportHint = byId<HTMLParagraphElement>("export-hint");
 const btnExportCsv = byId<HTMLButtonElement>("btn-export-csv");
 const btnExportJson = byId<HTMLButtonElement>("btn-export-json");
 const btnExportJsonl = byId<HTMLButtonElement>("btn-export-jsonl");
@@ -478,7 +491,12 @@ let loopTimer: number | null = null;
 let loopGeneration = 0;
 let consecutiveLoopFailures = 0;
 const MAX_CONSECUTIVE_LOOP_FAILURES = 3;
+const LONG_CLIP_PROMPT_SEC = 20;
 let analyzeInFlight = false;
+let fastScanning = false;
+let fastScanToken = 0;
+let fastScanAbort: AbortController | null = null;
+let timestampExportMode: "chapters" | "index" = "chapters";
 let lastWebcamStartMs = 0;
 let scrubberDragging = false;
 
@@ -876,6 +894,12 @@ function syncEmptyOverlays(): void {
   stageChip.hidden = true;
   stageTransport.hidden = true;
   stageMediaBar.hidden = true;
+  stageFastScan.hidden = true;
+  fastScanProgress.hidden = true;
+  fastScanProgress.value = 0;
+  fastScanStatus.textContent = "";
+  btnFastScan.dataset.scanning = "false";
+  btnFastScanLabel.textContent = "Scan full clip";
   stageCaption.hidden = true;
   btnRunLive.hidden = true;
   btnAnalyzeClear.hidden = true;
@@ -951,6 +975,32 @@ function renderLayoutSuggestionBar(): void {
   layoutSuggestionBar.hidden = false;
 }
 
+function syncExportPrimaryUi(): void {
+  const photo = isPhotoMode();
+  if (photo || activeResultTab === "onscreen") {
+    exportTsModeWrap.hidden = true;
+    btnCopyPrimaryLabel.textContent = "Copy card list";
+    exportHint.hidden = true;
+    return;
+  }
+  if (activeResultTab === "decklist") {
+    exportTsModeWrap.hidden = true;
+    btnCopyPrimaryLabel.textContent = "Copy decklist (text)";
+    exportHint.textContent = "Paste into Discord, YouTube, or a deckbuilder.";
+    exportHint.hidden = false;
+    return;
+  }
+  exportTsModeWrap.hidden = false;
+  const chaptersMode = timestampExportMode === "chapters";
+  btnTsChapters.setAttribute("aria-pressed", String(chaptersMode));
+  btnTsIndex.setAttribute("aria-pressed", String(!chaptersMode));
+  btnCopyPrimaryLabel.textContent = chaptersMode ? "Copy YouTube chapters" : "Copy card timestamps";
+  exportHint.textContent = chaptersMode
+    ? "Paste into your YouTube description (10s+ chapter spacing)."
+    : "Paste into a YouTube pinned comment or match notes.";
+  exportHint.hidden = false;
+}
+
 function syncResultChromeForMedia(): void {
   const photo = isPhotoMode();
   tabTimeline.hidden = photo;
@@ -963,8 +1013,8 @@ function syncResultChromeForMedia(): void {
     // Keep user's selected tab if valid; default to Timeline when entering moving media.
   }
 
-  btnCopyPrimaryLabel.textContent = photo ? "Copy card list" : "Copy YouTube timestamps";
   btnExportJsonl.hidden = !isMovingMediaMode();
+  syncExportPrimaryUi();
   syncImportFixesVisibility();
   syncTimelineModeUi();
   updateExportButtonState();
@@ -986,6 +1036,8 @@ function setResultTab(tab: ResultTab): void {
     btn.tabIndex = selected ? 0 : -1;
     panel.hidden = !selected;
   }
+  syncExportPrimaryUi();
+  updateExportButtonState();
 }
 
 for (const [id, btn] of [
@@ -2629,7 +2681,8 @@ function updateExportButtonState(): void {
     return;
   }
   const hasItems = lastAppearances.length > 0;
-  btnCopyPrimary.disabled = !hasItems;
+  const hasOnscreen = lastStageBoxes.some((b) => b.cardId !== null);
+  btnCopyPrimary.disabled = activeResultTab === "onscreen" ? !hasOnscreen : !hasItems;
   btnExportCsv.disabled = !hasItems;
   btnExportJson.disabled = !hasItems;
   btnExportJsonl.disabled = !isMovingMediaMode() || rawTableEvents.length === 0;
@@ -2741,6 +2794,7 @@ function seekToAppearance(app: CardAppearance, rawCardId?: string): void {
   }
 
   if (mediaMode === "video") {
+    if (fastScanning) cancelFastScan({ keepStatus: true });
     lastRawStageBoxes = [];
     lastSourceStageBoxes = [];
     lastStageBoxes = [];
@@ -2833,6 +2887,7 @@ function seekToPlayByPlayRow(row: PlayByPlayRow): void {
   }
 
   if (mediaMode === "video") {
+    if (fastScanning) cancelFastScan({ keepStatus: true });
     lastRawStageBoxes = [];
     lastSourceStageBoxes = [];
     lastStageBoxes = [];
@@ -3174,6 +3229,7 @@ function syncTransportUi(): void {
 
 btnPlayPause.addEventListener("click", () => {
   if (mediaMode !== "recorded-clip" && mediaMode !== "video") return;
+  if (fastScanning) cancelFastScan({ keepStatus: true });
   if (analyzeVideo.paused || analyzeVideo.ended) {
     if (analyzeVideo.ended) analyzeVideo.currentTime = 0;
     void analyzeVideo.play().catch(() => undefined);
@@ -3183,6 +3239,7 @@ btnPlayPause.addEventListener("click", () => {
 });
 
 stageScrubber.addEventListener("pointerdown", () => {
+  if (fastScanning) cancelFastScan({ keepStatus: true });
   scrubberDragging = true;
 });
 stageScrubber.addEventListener("pointerup", () => {
@@ -3193,6 +3250,7 @@ stageScrubber.addEventListener("pointercancel", () => {
 });
 
 stageScrubber.addEventListener("input", () => {
+  if (fastScanning) cancelFastScan({ keepStatus: true });
   const dur = effectiveVideoDuration();
   const frac = Math.max(0, Math.min(1, Number(stageScrubber.value) / 1000));
   stageScrubber.style.setProperty("--slider-progress", `${(frac * 100).toFixed(2)}%`);
@@ -3543,6 +3601,7 @@ analyzeVideo.addEventListener("seeked", () => {
     return;
   }
   if (mediaMode !== "video") return;
+  if (fastScanning) return;
   syncTransportUi();
   if (seekHighlight) {
     const w = analyzeVideo.videoWidth || lastStageFrameSize?.width || 1280;
@@ -3578,6 +3637,7 @@ analyzeVideo.addEventListener("ended", () => {
 });
 
 function stopMedia(): void {
+  cancelFastScan();
   engineLoadToken += 1;
   webcamStartToken += 1;
   webcamEngineReady = false;
@@ -3639,6 +3699,12 @@ function stopMedia(): void {
   btnWebcamStop.hidden = true;
   stageTransport.hidden = true;
   stageMediaBar.hidden = true;
+  stageFastScan.hidden = true;
+  fastScanProgress.hidden = true;
+  fastScanProgress.value = 0;
+  fastScanStatus.textContent = "";
+  btnFastScan.dataset.scanning = "false";
+  btnFastScanLabel.textContent = "Scan full clip";
   stageCaption.hidden = true;
   stageChip.hidden = true;
   btnRunLive.hidden = true;
@@ -3885,6 +3951,7 @@ function openLiveSampleClip(key: RemoteGameKey): void {
     () => {
       if (!isClipActive()) return;
       syncTransportUi();
+      syncFastScanBar();
       void ensureActiveEngine(
         `${sample.label} sample clip starts playing with live recognition as soon as this finishes.`,
         key,
@@ -4174,6 +4241,334 @@ async function analyzeVideoStep(
   }
 }
 
+// ---- Fast Offline Full-Clip Scanner ------------------------------------------
+
+function syncFastScanBar(statusOverride?: string): void {
+  if (mediaMode !== "video") {
+    stageFastScan.hidden = true;
+    fastScanProgress.hidden = true;
+    return;
+  }
+  const plan = computeFastScanPlan(analyzeVideo.duration);
+  stageFastScan.hidden = false;
+  if (fastScanning) {
+    btnFastScan.disabled = false;
+    btnFastScan.dataset.scanning = "true";
+    btnFastScanLabel.textContent = "Stop scan";
+    fastScanProgress.hidden = false;
+    if (statusOverride !== undefined) fastScanStatus.textContent = statusOverride;
+    return;
+  }
+  btnFastScan.dataset.scanning = "false";
+  btnFastScanLabel.textContent = "Scan full clip";
+  fastScanProgress.hidden = true;
+  if (!plan) {
+    btnFastScan.disabled = true;
+    fastScanStatus.textContent = "Clip duration unavailable; press Play to analyze live.";
+    return;
+  }
+  btnFastScan.disabled = false;
+  if (statusOverride !== undefined) {
+    fastScanStatus.textContent = statusOverride;
+    return;
+  }
+  if (plan.durationSec > LONG_CLIP_PROMPT_SEC) {
+    fastScanStatus.textContent = `${formatShortTime(plan.durationSec)} clip · scan ${plan.totalFrames} frames faster than real time (${plan.stepSec}s step), or press Play.`;
+  } else {
+    fastScanStatus.textContent = `Scan all ${plan.totalFrames} frames faster than real time (${plan.stepSec}s step).`;
+  }
+}
+
+function cancelFastScan(opts?: { keepStatus?: boolean }): void {
+  fastScanToken += 1;
+  if (fastScanAbort) {
+    fastScanAbort.abort();
+    fastScanAbort = null;
+  }
+  if (!fastScanning) return;
+  fastScanning = false;
+  if (mediaMode === "video" && activeEngineMeta) {
+    updateLiveStageChip(activeEngineMeta.ep);
+  }
+  if (opts?.keepStatus && mediaMode === "video") {
+    const cardsFound = groupDecklistEntries(lastAppearances).length;
+    const cur = formatShortTime(analyzeVideo.currentTime || 0);
+    const dur = formatShortTime(effectiveVideoDuration());
+    const msg = `Stopped at ${cur} / ${dur} · ${cardsFound} card${cardsFound === 1 ? "" : "s"} kept.`;
+    syncFastScanBar(msg);
+    announce(msg);
+  } else {
+    syncFastScanBar();
+  }
+}
+
+function seekVideoTo(video: HTMLVideoElement, tSec: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    return Promise.reject(new DOMException("Aborted", "AbortError"));
+  }
+  const safeTarget = Number.isFinite(video.duration) && video.duration > 0
+    ? Math.max(0, Math.min(tSec, Math.max(0, video.duration - 0.05)))
+    : Math.max(0, tSec);
+  if (Math.abs(video.currentTime - safeTarget) < 0.02 && video.readyState >= 2) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onSeeked = () => {
+      cleanup();
+      resolve();
+    };
+    const onError = () => {
+      cleanup();
+      reject(new Error(`Video seek failed at ${formatShortTime(safeTarget)}.`));
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    const timer = window.setTimeout(() => {
+      cleanup();
+      reject(new Error(`Timed out seeking to ${formatShortTime(safeTarget)}.`));
+    }, 15000);
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      video.removeEventListener("seeked", onSeeked);
+      video.removeEventListener("error", onError);
+      signal.removeEventListener("abort", onAbort);
+    };
+    video.addEventListener("seeked", onSeeked, { once: true });
+    video.addEventListener("error", onError, { once: true });
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      video.currentTime = safeTarget;
+    } catch (err) {
+      cleanup();
+      reject(err instanceof Error ? err : new Error("Video seek failed."));
+    }
+  });
+}
+
+async function startFastClipScan(): Promise<void> {
+  if (mediaMode !== "video") return;
+  if (fastScanning) {
+    cancelFastScan({ keepStatus: true });
+    return;
+  }
+  const plan = computeFastScanPlan(analyzeVideo.duration);
+  if (!plan) {
+    syncFastScanBar();
+    return;
+  }
+
+  userInteracted = true;
+  showError(analyzeError, null);
+  stopLoop();
+  analyzeVideo.pause();
+  syncPlayPauseButton();
+
+  fastScanning = true;
+  const scanToken = ++fastScanToken;
+  const abort = new AbortController();
+  fastScanAbort = abort;
+  const token = engineLoadToken;
+  const choice = gameSelect.value;
+  const target = currentEngineTarget();
+
+  const isScanActive = () =>
+    fastScanning &&
+    scanToken === fastScanToken &&
+    !abort.signal.aborted &&
+    token === engineLoadToken &&
+    mediaMode === "video" &&
+    gameSelect.value === choice;
+
+  fastScanProgress.value = 0;
+  syncFastScanBar(`Preparing fast scan (${plan.totalFrames} frames)...`);
+
+  try {
+    const meta = await ensureActiveEngine(
+      `Fast scan of ${activeMediaFilename} starts automatically as soon as this finishes.`,
+    );
+    if (!meta || !isScanActive()) return;
+
+    // Wait briefly if a single paused seek analysis is still finishing before resetting scanner.
+    while (analyzeInFlight && isScanActive()) {
+      await yieldToMainThread();
+    }
+    if (!isScanActive()) return;
+
+    if (studioWorker) {
+      studioWorker.postMessage({ type: "resetScanner", sessionToken: token } satisfies MainToWorkerMessage);
+    }
+    seekHighlight = null;
+    lastRawAppearances = [];
+    lastAppearances = [];
+    lastTimelineSignature = "";
+    lastPlayByPlaySignature = "";
+    activeTableSessionId = null;
+    rawTableEvents = [];
+    activeLayoutSuggestion = null;
+    dismissedLayoutSuggestion = null;
+    renderTimeline([]);
+    renderPlayByPlay();
+    renderLayoutSuggestionBar();
+
+    const epTag = meta.ep === "webgpu" ? "WebGPU" : "CPU";
+    setStageChip("busy", `Scanning · ${epTag}`);
+
+    const startedAt = performance.now();
+    let consecutiveErrors = 0;
+    let framesScanned = 0;
+
+    for (let i = 0; i < plan.timestamps.length; i += 1) {
+      if (!isScanActive()) return;
+      const tSec = plan.timestamps[i]!;
+      await seekVideoTo(analyzeVideo, tSec, abort.signal);
+      if (!isScanActive()) return;
+
+      if (!(analyzeVideo.videoWidth > 0 && analyzeVideo.videoHeight > 0)) continue;
+      const size = analysisSize(analyzeVideo.videoWidth, analyzeVideo.videoHeight, LIVE_ANALYSIS_WIDTH);
+      const frame = captureSourceFrame(analyzeVideo, size);
+      if (!frame) continue;
+
+      let reply: WorkerToMainMessage;
+      try {
+        reply = await sendWorkerRequest<WorkerToMainMessage>(
+          {
+            type: "pushFrame",
+            requestId: nextRequestId++,
+            sessionToken: token,
+            target,
+            width: frame.width,
+            height: frame.height,
+            rgba: frame.rgba,
+            tSec,
+            boostLines: boostRawLines,
+            tableLayout: selectedTableLayout,
+          },
+          [frame.rgba],
+        );
+      } catch (frameErr) {
+        if (!isScanActive()) return;
+        consecutiveErrors += 1;
+        if (consecutiveErrors >= MAX_CONSECUTIVE_LOOP_FAILURES) {
+          throw frameErr;
+        }
+        continue;
+      }
+
+      if (!isScanActive()) return;
+      if (reply.type === "stale" || reply.type !== "frameResult") return;
+
+      consecutiveErrors = 0;
+      framesScanned += 1;
+      if (reply.metadata) applyEngineMetadata(reply.metadata);
+      else updateEngineSummary(reply.summary);
+      renderBoostSummary(reply.boost);
+      const liveEp = reply.summary.ep === "webgpu" ? "WebGPU" : "CPU";
+      setStageChip("busy", `Scanning · ${liveEp}`);
+
+      if (reply.analysisUpdated && reply.stageBoxes) {
+        analyzeStage.dataset.liveFrames = String(framesScanned);
+        analyzeStage.dataset.liveBoxes = String(reply.stageBoxes.length);
+        lastHandPolys = [];
+        lastRawStageBoxes = reply.stageBoxes;
+        applyStageBoxesFromSource(materializeStageBoxes(reply.stageBoxes, reply.frameWidth));
+        lastStageFrameSize = { width: reply.frameWidth, height: reply.frameHeight };
+        selectedBoxIdx = reconcileSelectedBoxIndex(lastStageBoxes, selectedCardId, selectedRawCardId);
+        drawStageBoxes(lastStageBoxes, reply.frameWidth, reply.frameHeight);
+        for (const item of lastStageBoxes) {
+          if (item.cardId && item.state !== "hand") {
+            lastStateByCardId.set(item.cardId, { state: item.state, tiltDeg: item.tiltDeg });
+          }
+        }
+        renderDetectedStageList(lastStageBoxes);
+        if (selectedBoxIdx === null && hoveredBoxIdx === null && selectedCardId === null && cardFixEditor.hidden) {
+          const firstRecognized = lastStageBoxes.find((b) => b.cardId !== null);
+          if (firstRecognized) {
+            showSelectedCardInfo({
+              name: firstRecognized.name ?? firstRecognized.cardId!,
+              cardId: firstRecognized.cardId,
+              rawCardId: firstRecognized.rawCardId ?? firstRecognized.cardId,
+              metaLine: firstRecognized.metaLine,
+              state: firstRecognized.state,
+              corrected: firstRecognized.corrected,
+            });
+          }
+        }
+      }
+
+      renderTimeline(reply.appearances);
+      if (typeof reply.tableSessionId === "string" && Array.isArray(reply.newTableEvents)) {
+        appendTableEvents(reply.tableSessionId, reply.newTableEvents);
+      }
+      if (selectedTableLayout === "unset" && reply.layoutSuggestion) {
+        activeLayoutSuggestion = reply.layoutSuggestion;
+        renderLayoutSuggestionBar();
+      }
+
+      const uniqueCards = groupDecklistEntries(lastAppearances).length;
+      const prog = formatFastScanProgress({
+        doneFrames: i + 1,
+        totalFrames: plan.totalFrames,
+        currentSec: tSec,
+        durationSec: plan.durationSec,
+        uniqueCards,
+        elapsedMs: performance.now() - startedAt,
+      });
+      fastScanProgress.value = prog.pct;
+      fastScanStatus.textContent = prog.statusLine;
+      syncTransportUi();
+      await yieldToMainThread();
+    }
+
+    if (!isScanActive()) return;
+    const elapsedSec = Math.max(0.1, (performance.now() - startedAt) / 1000);
+    const speed = plan.durationSec / elapsedSec;
+    const uniqueCards = groupDecklistEntries(lastAppearances).length;
+    const elapsedLabel =
+      elapsedSec >= 60
+        ? `${Math.floor(elapsedSec / 60)}m ${Math.round(elapsedSec % 60)}s`
+        : `${elapsedSec.toFixed(1)}s`;
+    const speedPart = Number.isFinite(speed) && speed >= 0.1 ? ` (${speed.toFixed(1)}×)` : "";
+    const truncPart = plan.truncated ? " · 4h cap reached" : "";
+    const doneMsg = `Scanned ${formatShortTime(plan.durationSec)} in ${elapsedLabel}${speedPart} · ${uniqueCards} unique card${uniqueCards === 1 ? "" : "s"}${truncPart}.`;
+
+    fastScanning = false;
+    fastScanAbort = null;
+    if (activeEngineMeta) updateLiveStageChip(activeEngineMeta.ep);
+    syncFastScanBar(doneMsg);
+    announce(doneMsg);
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") return;
+    if (!isScanActive()) return;
+    fastScanning = false;
+    fastScanAbort = null;
+    setStageChip("error", "Scan interrupted");
+    const msg = err instanceof Error ? err.message : String(err);
+    showError(analyzeError, msg);
+    const cardsFound = groupDecklistEntries(lastAppearances).length;
+    syncFastScanBar(`Scan stopped · ${cardsFound} card${cardsFound === 1 ? "" : "s"} kept.`);
+  } finally {
+    if (scanToken === fastScanToken) {
+      const wasScanning = fastScanning;
+      fastScanning = false;
+      fastScanAbort = null;
+      if (wasScanning) {
+        if (mediaMode === "video" && activeEngineMeta) updateLiveStageChip(activeEngineMeta.ep);
+        syncFastScanBar();
+      }
+    }
+  }
+}
+
+btnFastScan.addEventListener("click", () => {
+  if (fastScanning) {
+    cancelFastScan({ keepStatus: true });
+  } else {
+    void startFastClipScan();
+  }
+});
+
 // ---- User Media Upload, Paste & Webcam ---------------------------------------
 
 const ALLOWED_VIDEO_MIMES: ReadonlyMap<string, string> = new Map([
@@ -4272,13 +4667,26 @@ function openMediaFile(file: File): void {
       () => {
         if (token !== engineLoadToken || mediaMode !== "video") return;
         syncTransportUi();
-        void ensureActiveEngine(`${activeMediaFilename} starts playing with live recognition as soon as this finishes.`)
+        syncFastScanBar();
+        const isLongClip = Number.isFinite(analyzeVideo.duration) && analyzeVideo.duration > LONG_CLIP_PROMPT_SEC;
+        void ensureActiveEngine(
+          isLongClip
+            ? `${activeMediaFilename} is ready to scan as soon as this finishes.`
+            : `${activeMediaFilename} starts playing with live recognition as soon as this finishes.`,
+        )
           .then((meta) => {
             if (!meta || token !== engineLoadToken || mediaMode !== "video") return;
             updateLiveStageChip(meta.ep);
-            void analyzeVideo.play().catch(() => {
+            syncFastScanBar();
+            if (isLongClip) {
+              // Analyze frame 0 immediately so outlines appear without forcing 1x playback on long matches.
+              void analyzeVideoStep(loopGeneration, { allowPaused: true });
               syncPlayPauseButton();
-            });
+            } else {
+              void analyzeVideo.play().catch(() => {
+                syncPlayPauseButton();
+              });
+            }
           })
           .catch((err) => {
             if (token !== engineLoadToken || mediaMode !== "video") return;
@@ -4511,32 +4919,76 @@ function showExportNote(text: string, durationMs = 2600): void {
   }, durationMs);
 }
 
+btnTsChapters.addEventListener("click", () => {
+  timestampExportMode = "chapters";
+  syncExportPrimaryUi();
+});
+
+btnTsIndex.addEventListener("click", () => {
+  timestampExportMode = "index";
+  syncExportPrimaryUi();
+});
+
 btnCopyPrimary.addEventListener("click", () => {
   void (async () => {
-  if (isPhotoMode()) {
-    const text = formatCardListText(lastStageBoxes);
+    if (isPhotoMode() || activeResultTab === "onscreen") {
+      const text = formatCardListText(lastStageBoxes);
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        setUnsavedCardFixes(false);
+        const count = text.split("\n").length;
+        showExportNote(`Copied ${count} card${count === 1 ? "" : "s"} to clipboard.`);
+      } catch {
+        showExportNote("Could not access clipboard.");
+      }
+      return;
+    }
+
+    if (activeResultTab === "decklist") {
+      const text = formatPlainDecklistText(lastAppearances);
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        setUnsavedCardFixes(false);
+        const count = text.split("\n").length;
+        showExportNote(`Copied ${count} decklist line${count === 1 ? "" : "s"} (plain text).`);
+      } catch {
+        showExportNote("Could not access clipboard.");
+      }
+      return;
+    }
+
+    if (timestampExportMode === "chapters") {
+      const result = formatYoutubeChapters(lastAppearances);
+      if (!result.text) return;
+      try {
+        await navigator.clipboard.writeText(result.text);
+        setUnsavedCardFixes(false);
+        if (result.validYoutubeChapters) {
+          showExportNote(`Copied ${result.chapterCount} YouTube chapters (10s+ spacing).`, 3600);
+        } else {
+          showExportNote(
+            `Clip is short: copied ${result.lineCount} clickable timestamp${result.lineCount === 1 ? "" : "s"} (YouTube progress-bar chapters need 3+ lines, 10s+ apart).`,
+            4800,
+          );
+        }
+      } catch {
+        showExportNote("Could not access clipboard.");
+      }
+      return;
+    }
+
+    const text = formatYoutubeTimestamps(lastAppearances);
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
       setUnsavedCardFixes(false);
       const count = text.split("\n").length;
-      showExportNote(`Copied ${count} card${count === 1 ? "" : "s"} to clipboard.`);
+      showExportNote(`Copied ${count} card timestamp line${count === 1 ? "" : "s"}.`);
     } catch {
       showExportNote("Could not access clipboard.");
     }
-    return;
-  }
-
-  const text = formatYoutubeTimestamps(lastAppearances);
-  if (!text) return;
-  try {
-    await navigator.clipboard.writeText(text);
-    setUnsavedCardFixes(false);
-    const count = text.split("\n").length;
-    showExportNote(`Copied ${count} YouTube timestamp line${count === 1 ? "" : "s"}.`);
-  } catch {
-    showExportNote("Could not access clipboard.");
-  }
   })();
 });
 
